@@ -1,0 +1,32 @@
+name: on-local
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: on_local
+      POSTGRES_DB: on_local
+      POSTGRES_PASSWORD: ${ON_LOCAL_DB_PASSWORD:?Run bash dev/local.sh up first}
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "on_local", "-d", "on_local"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--notify-keyspace-events", "Ex"]
+    ports:
+      - "127.0.0.1:16379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+volumes:
+  pgdata:
+  redisdata:

@@ -1,0 +1,49 @@
+server:
+  address: 127.0.0.1
+  port: 8080
+
+spring:
+  config:
+    import: "file:./local.env[.properties]"
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:15432/on_local
+    username: on_local
+    password: ${ON_LOCAL_DB_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    defer-datasource-initialization: true
+  sql:
+    init:
+      mode: always
+      data-locations: file:./dev/member.sql
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 16379
+  # The existing GitHub button talks only to the loopback fixture in dev/.
+  security:
+    oauth2:
+      client:
+        registration:
+          github:
+            client-id: on-local
+            client-secret: ${ON_LOCAL_OAUTH_SECRET}
+            redirect-uri: http://localhost:8080/login/oauth2/code/github
+        provider:
+          github:
+            authorization-uri: http://127.0.0.1:18080/authorize
+            token-uri: http://127.0.0.1:18080/token
+            user-info-uri: http://127.0.0.1:18080/user
+            user-name-attribute: id
+
+jwt:
+  header: Authorization
+  secret: ${ON_LOCAL_ACCESS_KEY}
+  refresh-secret: ${ON_LOCAL_REFRESH_KEY}
+  access-token-validity-in-seconds: 1800
+  refresh-token-validity-in-seconds: 86400
+
+app:
+  frontend-uri: http://localhost:3000
