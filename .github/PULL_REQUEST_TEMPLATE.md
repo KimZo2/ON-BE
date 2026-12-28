@@ -1,32 +1,22 @@
-## Related issue 🛠
-[//]: # (해당하는 이슈 번호 달아주기)
-closed #<issue_number>
+## 요약
 
-어떤 변경사항이 있었나요?
-- [ ] 🐞 BugFix Something isn't working
-- [ ] 🎨 Design Markup & styling
-- [ ] 📃 Docs Documentation writing and editing (README.md, etc.)
-- [ ] ✨ Feature Feature
-- [ ] 🔨 Refactor Code refactoring
-- [ ] ⚙️ Setting Development environment setup
-- [ ] ✅ Test Test related (Junit, etc.)
+<!-- 어떤 문제를 해결했고 사용자가 무엇을 할 수 있게 됐는지 두 문장 이내로 적는다. -->
 
-## CheckPoint ✅
-[//]: # (PR 요구사항 확인)
-PR이 다음 요구 사항을 충족하는지 확인하세요.
+## 관련 이슈
 
-- [ ] PR 컨벤션에 맞게 작성했습니다. (필수)
-- [ ] merge할 브랜치의 위치를 확인해 주세요(main❌/develop⭕) (필수)
-- [ ] Approve된 PR은 assigner가 머지하고, 수정 요청이 온 경우 수정 후 다시 push를 합니다. (필수)
-- [ ] BugFix의 경우, 버그의 원인을 파악하였습니다. (선택)
+Refs #번호
+<!-- 이 저장소의 이슈를 연결한다. 기본 브랜치로 병합해 종료할 때만 Closes #번호를 쓴다. 다른 저장소 이슈는 전체 URL로 적는다. -->
 
-## Work Description ✏️
-[//]: # (작업 내용 간단 소개)
-- 작업 내용
+## 변경 내용
 
-## Uncompleted Tasks 😅
-[//]: # (없다면 N/A)
-- [ ] Task1
+-
 
-## To Reviewers 📢
-[//]: # (reviewer가 알면 좋은 내용들)
+## 검증 결과
+
+- [ ] 실행한 명령 또는 확인한 동작과 실제 결과
+<!-- 실제 통과한 첫 검사를 맨 위에서 체크한다. 미실행·실패는 체크하지 않고 사유를 적는다. -->
+
+## 남은 사항과 리뷰 요청
+
+-
+<!-- 화면 변경은 민감정보를 가린 전후 자료를 첨부한다. 연동 변경은 상대 저장소 링크와 적용 순서를 적는다. -->
