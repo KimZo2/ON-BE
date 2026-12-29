@@ -1,6 +1,7 @@
 package com.KimZo2.Back.domain.roomlogic.controller;
 
 import com.KimZo2.Back.domain.roomlogic.dto.MoveCommand;
+import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import com.KimZo2.Back.domain.roomlogic.dto.PingRequest;
 import com.KimZo2.Back.domain.roomlogic.dto.Snapshot;
 import com.KimZo2.Back.domain.roomlogic.service.LogicService;
@@ -36,23 +37,16 @@ public class LogicController {
     // 좌표 이동
     @MessageMapping("room/{roomId}/move")
     @SendToUser(value = "/queue/move-ack", broadcast = false)
-    public MoveAck userCoordinate(@DestinationVariable UUID roomId, Principal principal,
+    public MoveAck userCoordinate(@DestinationVariable UUID roomId, RoomPrincipal principal,
                      @Header(name = "simpSessionId") String sessionId,
                      @Payload MoveCommand cmd) {
-        UUID userId = UUID.fromString(principal.getName());
-
-        // 검증 (형식/범위/NaN)
-
-        // 좌표 업데이트
-        return logicService.updatePosition(roomId, userId, sessionId, cmd);
+        return logicService.updatePosition(roomId, principal, sessionId, cmd);
     }
 
-    // 초기 스냅샷
     @MessageMapping("room/{roomId}/sync")
     @SendToUser(value = "/queue/pos-snapshot", broadcast = false)
-    public Snapshot userSYNC(@DestinationVariable UUID roomId, Principal principal) {
-        UUID userId = UUID.fromString(principal.getName());
-
-        return logicService.loadSnapshot(roomId, userId);
+    public Snapshot userSYNC(@DestinationVariable UUID roomId, RoomPrincipal principal,
+                             @Header("simpSessionId") String sessionId) {
+        return logicService.loadSnapshot(roomId, principal.id(), sessionId);
     }
 }

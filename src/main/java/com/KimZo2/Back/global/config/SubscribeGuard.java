@@ -21,10 +21,11 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class SubscribeGuard implements ChannelInterceptor {
     private final RoomConnections connections;
+    private final SocketRegistry sockets;
     private static final Pattern ROOM = Pattern.compile(
             "^/(app|topic)/room/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})/([a-z-]+)$");
     private static final Set<String> TOPICS = Set.of("msg", "leave", "expiration", "notification", "pos", "pos-snapshot", "chat");
-    private static final Set<String> GUEST_ACTIONS = Set.of("msg", "leave", "expiration", "notification", "ping");
+    private static final Set<String> GUEST_ACTIONS = Set.of("msg", "leave", "expiration", "notification", "ping", "pos", "sync", "move");
     private static final Set<String> COMMANDS = Set.of("leave", "ping", "move", "sync", "chat");
 
     @Override
@@ -36,8 +37,9 @@ public class SubscribeGuard implements ChannelInterceptor {
         String dest = frame.getDestination();
         if (dest == null || !(frame.getUser() instanceof RoomPrincipal user)) return null;
         if (subscribe && dest.equals("/user/queue/join")) return message;
-        if (subscribe && !user.guest() && (dest.equals("/user/queue/pos-snapshot")
-                || dest.equals("/user/queue/move-ack"))) return message;
+        if (subscribe && (dest.equals("/user/queue/pos-snapshot") || dest.equals("/user/queue/move-ack"))) {
+            return connections.joined(frame.getSessionId()) ? message : null;
+        }
 
         var match = ROOM.matcher(dest);
         if (!match.matches() || !match.group(1).equals(subscribe ? "topic" : "app")) return null;
@@ -45,7 +47,14 @@ public class SubscribeGuard implements ChannelInterceptor {
         if (!subscribe && action.equals("join")) return message;
         if (!(subscribe ? TOPICS : COMMANDS).contains(action)) return null;
         if (user.guest() && !GUEST_ACTIONS.contains(action)) return null;
-        return connections.authorized(frame.getSessionId(), UUID.fromString(match.group(2))) ? message : null;
+        String session = frame.getSessionId();
+        UUID room = UUID.fromString(match.group(2));
+        if (!connections.authorized(session, room)) {
+            if (connections.bound(session, room, user.id())) sockets.close(session, "Room session lost");
+            return null;
+        }
+        if (!subscribe && action.equals("leave")) connections.markLeaving(session, room);
+        return message;
     }
 
     // A broker subscription can outlive a leave, a takeover or the underlying guest session.

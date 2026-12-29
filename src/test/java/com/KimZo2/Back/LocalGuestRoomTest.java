@@ -1,41 +1,14 @@
 package com.KimZo2.Back;
 
-import com.KimZo2.Back.domain.guest.GuestRoom;
-import com.KimZo2.Back.domain.guest.GuestSessionRepository;
-import com.KimZo2.Back.domain.member.repository.MemberRepository;
 import com.KimZo2.Back.domain.room.dto.JoinResult;
-import com.KimZo2.Back.domain.room.repository.RoomRepository;
-import com.KimZo2.Back.domain.room.repository.RoomStoreRepositoryImpl;
-import com.KimZo2.Back.domain.roomparticipation.repository.JoinRepository;
-import com.KimZo2.Back.domain.roomparticipation.repository.RoomCleanUpRepository;
 import com.KimZo2.Back.global.entity.Room;
-import com.KimZo2.Back.global.jwt.JwtUtil;
 import com.KimZo2.Back.global.util.KeyFactory;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.Cookie;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.dao.DataAccessResourceFailureException;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.messaging.converter.MappingJackson2MessageConverter;
-import org.springframework.messaging.simp.stomp.*;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.web.socket.WebSocketHttpHeaders;
-import org.springframework.web.socket.client.standard.StandardWebSocketClient;
-import org.springframework.web.socket.messaging.WebSocketStompClient;
-import org.springframework.web.socket.sockjs.client.SockJsClient;
-import org.springframework.web.socket.sockjs.client.WebSocketTransport;
 
-import java.lang.reflect.Type;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -52,78 +25,8 @@ import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureMockMvc
 @EnabledIfEnvironmentVariable(named = "SPRING_PROFILES_ACTIVE", matches = "local")
-class LocalGuestRoomTest {
-    private static final String ORIGIN = "http://localhost:3000";
-    @LocalServerPort int port;
-    @Autowired MockMvc mvc;
-    @Autowired ObjectMapper json;
-    @Autowired GuestSessionRepository guests;
-    @Autowired GuestRoom study;
-    @Autowired MemberRepository members;
-    @Autowired RoomRepository rooms;
-    @Autowired JoinRepository joins;
-    @Autowired RoomCleanUpRepository cleanup;
-    @Autowired StringRedisTemplate redis;
-    @Autowired JdbcTemplate db;
-    @Autowired JwtUtil jwt;
-    @MockitoSpyBean RoomStoreRepositoryImpl store;
-
-    private final List<UUID> guestIds = new ArrayList<>();
-    private final List<UUID> roomIds = new ArrayList<>();
-    private final List<StompSession> sockets = new ArrayList<>();
-    private final List<WebSocketStompClient> clients = new ArrayList<>();
-
-    @AfterEach
-    void cleanFixtures() {
-        sockets.stream().filter(StompSession::isConnected).forEach(StompSession::disconnect);
-        for (UUID id : guestIds) {
-            await().until(() -> !Boolean.TRUE.equals(redis.opsForSet().isMember(
-                    KeyFactory.roomMembers(study.getId()), id.toString())));
-            guests.deleteById(id);
-        }
-        clients.forEach(WebSocketStompClient::stop);
-        for (UUID id : roomIds) {
-            rooms.findById(id).ifPresent(room -> {
-                store.discard(room);
-                rooms.deleteById(id);
-            });
-        }
-    }
-
-    record Guest(UUID id, Cookie cookie, String nickname) {}
-
-    Guest issue(Cookie... cookies) throws Exception {
-        var request = post("/guest/session").header("Origin", ORIGIN).header("X-ON-Guest", "1");
-        if (cookies.length > 0) request.cookie(cookies);
-        var response = mvc.perform(request).andExpect(status().isOk())
-                .andExpect(header().string("Access-Control-Allow-Origin", ORIGIN))
-                .andExpect(jsonPath("$.isSuccess").value(true)).andReturn().getResponse();
-        var profile = json.readTree(response.getContentAsByteArray()).path("data");
-        assertThat(profile.size()).isEqualTo(3);
-        assertThat(profile.path("avatar").asInt()).isEqualTo(1);
-        UUID id = UUID.fromString(profile.path("guestId").asText());
-        Cookie cookie = response.getCookie("on_session");
-        if (cookie != null) {
-            guestIds.add(id);
-            assertThat(cookie.isHttpOnly()).isTrue();
-            assertThat(cookie.getPath()).isEqualTo("/");
-            assertThat(cookie.getDomain()).isNull();
-            assertThat(response.getHeader("Set-Cookie")).contains("SameSite=Lax");
-        } else {
-            cookie = cookies[0];
-        }
-        assertThat(response.getContentAsString()).doesNotContain(cookie.getValue());
-        return new Guest(id, cookie, profile.path("nickname").asText());
-    }
-
-    String bearer() {
-        var member = members.findByProviderAndProviderId("github", "on-local-1").orElseThrow();
-        return "Bearer " + jwt.createAccessToken(member.getUsername(), member.getNickname(), member.getProvider());
-    }
-
+class LocalGuestRoomTest extends LocalRoomFixture {
     @Test
     void actualHttpCookieAndSockJsShareTheSameIdentity() throws Exception {
         String base = "http://127.0.0.1:" + port;
@@ -165,10 +68,10 @@ class LocalGuestRoomTest {
         assertThat(issue().id()).isNotEqualTo(guest.id());
         create("other-" + UUID.randomUUID(), false, 2);
         mvc.perform(get("/room?page=1&size=6").cookie(guest.cookie()))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.rooms.length()").value(1))
-                .andExpect(jsonPath("$.data.rooms[0].roomId").value(study.getId().toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.rooms.length()").value(3))
+                .andExpect(jsonPath("$.data.rooms[0].roomId").value(study.ids().getFirst().toString()))
                 .andExpect(jsonPath("$.data.rooms[0].roomName").value("열린 자습실"))
-                .andExpect(jsonPath("$.data.rooms[0].roomMaximumPersonCnt").value(12));
+                .andExpect(jsonPath("$.data.rooms[0].roomMaximumPersonCnt").value(40));
         mvc.perform(post("/room").cookie(guest.cookie()).contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isUnauthorized());
         mvc.perform(get("/member/me").cookie(guest.cookie())).andExpect(status().isUnauthorized());
@@ -177,20 +80,6 @@ class LocalGuestRoomTest {
         db.update("update guest_sessions set expires_at = now() - interval '1 minute' where id = ?", guest.id());
         mvc.perform(get("/room").cookie(guest.cookie())).andExpect(status().isUnauthorized());
         assertThat(issue(guest.cookie()).id()).isNotEqualTo(guest.id());
-    }
-
-    String body(String name, boolean hidden, int max) throws Exception {
-        return json.writeValueAsString(Map.of("name", name, "maxParticipants", max, "roomTime", 1,
-                "roomType", 1, "creatorNickname", "ignored", "isPrivate", hidden, "password", "local-only"));
-    }
-
-    UUID create(String name, boolean hidden, int max) throws Exception {
-        var result = mvc.perform(post("/room").header("Authorization", bearer())
-                        .contentType(MediaType.APPLICATION_JSON).content(body(name, hidden, max)))
-                .andExpect(status().isOk()).andReturn().getResponse();
-        UUID id = UUID.fromString(json.readTree(result.getContentAsByteArray()).at("/data/roomId").asText());
-        roomIds.add(id);
-        return id;
     }
 
     @Test
@@ -245,7 +134,7 @@ class LocalGuestRoomTest {
     void actualSockJsJoinIsSessionScopedAndLateDisconnectPreservesReplacement() throws Exception {
         var guest = issue();
         var other = issue();
-        UUID room = study.getId();
+        UUID room = study.ids().getFirst();
         UUID forbidden = create("other-" + UUID.randomUUID(), false, 2);
         String topic = "/topic/room/" + room + "/msg";
         var first = connect(guest, null);
@@ -290,11 +179,11 @@ class LocalGuestRoomTest {
         UUID full = create("full-" + UUID.randomUUID(), false, 1);
         UUID occupant = UUID.randomUUID();
         try {
-            joins.join(full, occupant, "테스트", "full", 120, 360, System.currentTimeMillis(), false);
+            joins.join(full, actor(occupant), "full", System.currentTimeMillis());
             var socket = connect(null, bearer());
             var queue = listen(socket, "/user/queue/join");
-            var positions = listen(socket, "/user/queue/pos-snapshot");
             var first = join(socket, room, queue);
+            var positions = listen(socket, "/user/queue/pos-snapshot");
             UUID member = UUID.fromString(first.path("userId").asText());
             assertThat(join(socket, full, queue).path("message").asText()).isEqualTo("FULL");
             assertThat(redis.opsForValue().get(KeyFactory.userRoom(member))).isEqualTo(room.toString());
@@ -302,7 +191,7 @@ class LocalGuestRoomTest {
             assertThat(positions.poll(150, TimeUnit.MILLISECONDS)).isNull();
             socket.send("/app/room/" + room + "/sync", Map.of());
             assertThat(receive(positions).path("positions").isArray()).isTrue();
-            socket.disconnect();
+            socket.send("/app/room/" + room + "/leave", Map.of());
             await().until(() -> !redis.hasKey(KeyFactory.roomMembers(room)));
         } finally {
             redis.delete(List.of(KeyFactory.userRoom(occupant), KeyFactory.presence(full, occupant, "full")));
@@ -315,7 +204,7 @@ class LocalGuestRoomTest {
         db.update("update guest_sessions set expires_at = now() + interval '2 seconds' where id = ?", old.id());
         var socket = connect(old, null);
         var queue = listen(socket, "/user/queue/join");
-        UUID room = study.getId();
+        UUID room = study.ids().getFirst();
         assertThat(join(socket, room, queue).path("message").asText()).isEqualTo("OK");
         await().atMost(6, TimeUnit.SECONDS).until(() -> !socket.isConnected());
         await().until(() -> !redis.opsForSet().isMember(KeyFactory.roomMembers(room), old.id().toString()));
@@ -344,6 +233,7 @@ class LocalGuestRoomTest {
         assertThat(response.path("message").asText()).isEqualTo("OK");
         assertThat(response.path("nickName").asText()).isEqualTo("로컬감자");
         assertThat(response.path("userId").asText()).isNotEqualTo(guest.id().toString());
+        socket.send("/app/room/" + id + "/leave", Map.of());
         socket.disconnect();
         await().until(() -> !redis.hasKey(KeyFactory.roomMembers(id)));
     }
@@ -358,7 +248,7 @@ class LocalGuestRoomTest {
             for (UUID id : List.of(one, two)) {
                 attempts.add(executor.submit(() -> {
                     barrier.await(2, TimeUnit.SECONDS);
-                    return joins.join(room, id, "테스트", "original", 120, 360, System.currentTimeMillis(), false);
+                    return joins.join(room, actor(id), "original", System.currentTimeMillis());
                 }));
             }
             JoinResult a = attempts.getFirst().get(3, TimeUnit.SECONDS);
@@ -366,15 +256,15 @@ class LocalGuestRoomTest {
             assertThat(List.of(a.status(), b.status())).containsExactlyInAnyOrder(
                     JoinResult.JoinStatus.OK, JoinResult.JoinStatus.FULL);
             UUID winner = a.status() == JoinResult.JoinStatus.OK ? one : two;
-            var retry = joins.join(room, winner, "테스트", "replacement", 120, 360, System.currentTimeMillis(), false);
+            var retry = joins.join(room, actor(winner), "replacement", System.currentTimeMillis());
             assertThat(retry.status()).isEqualTo(JoinResult.JoinStatus.ALREADY);
             assertThat(retry.count()).isEqualTo(1);
-            assertThat(cleanup.removeUser(room, winner.toString(), "original", 0)).isZero();
-            assertThat(cleanup.removeUser(room, winner.toString(), "", System.currentTimeMillis() - 120000)).isZero();
+            assertThat(joins.leave(room, actor(winner), "original", System.currentTimeMillis()).departures()).isEmpty();
+            assertThat(joins.sweep(room, System.currentTimeMillis()).departures()).isEmpty();
             assertThat(redis.opsForSet().size(KeyFactory.roomMembers(room))).isEqualTo(1L);
-            assertThat(cleanup.removeUser(room, winner.toString(), "replacement", 0)).isOne();
+            assertThat(joins.leave(room, actor(winner), "replacement", System.currentTimeMillis()).departures()).hasSize(1);
             redis.opsForHash().put(KeyFactory.roomMeta(room), "active", "false");
-            assertThat(joins.join(room, winner, "테스트", "late", 120, 360, System.currentTimeMillis(), false)
+            assertThat(joins.join(room, actor(winner), "late", System.currentTimeMillis())
                     .status()).isEqualTo(JoinResult.JoinStatus.CLOSED_OR_NOT_FOUND);
         } finally {
             for (UUID id : List.of(one, two)) {
@@ -417,55 +307,5 @@ class LocalGuestRoomTest {
         assertThat(redis.opsForValue().get(KeyFactory.roomName(name))).isEqualTo(retry.toString());
         assertThat(redis.hasKey(KeyFactory.roomMeta(untouched))).isTrue();
         assertThat(rooms.existsById(untouched)).isTrue();
-    }
-
-    StompSession connect(Guest guest, String bearer) throws Exception {
-        var sockJs = new SockJsClient(List.of(new WebSocketTransport(new StandardWebSocketClient())));
-        sockJs.setHttpHeaderNames("Cookie", "Origin");
-        var client = new WebSocketStompClient(sockJs);
-        client.setMessageConverter(new MappingJackson2MessageConverter());
-        clients.add(client);
-        var headers = new WebSocketHttpHeaders();
-        headers.setOrigin(ORIGIN);
-        if (guest != null) headers.add("Cookie", "on_session=" + guest.cookie().getValue());
-        var connect = new StompHeaders();
-        if (bearer != null) connect.add("Authorization", bearer);
-        var connected = new CompletableFuture<StompSession>();
-        client.connectAsync("ws://127.0.0.1:" + port + "/ws", headers, connect, new StompSessionHandlerAdapter() {
-            @Override
-            public void afterConnected(StompSession session, StompHeaders response) {
-                connected.complete(session);
-            }
-
-            @Override
-            public void handleTransportError(StompSession session, Throwable error) {
-                connected.completeExceptionally(error);
-            }
-        }).whenComplete((session, error) -> {
-            if (error != null) connected.completeExceptionally(error);
-        });
-        var socket = connected.get(5, TimeUnit.SECONDS);
-        sockets.add(socket);
-        return socket;
-    }
-
-    BlockingQueue<JsonNode> listen(StompSession session, String destination) {
-        var queue = new LinkedBlockingQueue<JsonNode>();
-        session.subscribe(destination, new StompFrameHandler() {
-            public Type getPayloadType(StompHeaders headers) { return JsonNode.class; }
-            public void handleFrame(StompHeaders headers, Object payload) { queue.add((JsonNode) payload); }
-        });
-        return queue;
-    }
-
-    JsonNode join(StompSession session, UUID room, BlockingQueue<JsonNode> queue) throws Exception {
-        session.send("/app/room/" + room + "/join", json.createObjectNode());
-        return receive(queue);
-    }
-
-    JsonNode receive(BlockingQueue<JsonNode> queue) throws Exception {
-        JsonNode message = queue.poll(4, TimeUnit.SECONDS);
-        assertThat(message).as("STOMP response").isNotNull();
-        return message;
     }
 }

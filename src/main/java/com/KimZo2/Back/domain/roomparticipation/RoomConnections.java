@@ -14,15 +14,16 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 @RequiredArgsConstructor
 public class RoomConnections {
-    public record Binding(UUID roomId, RoomPrincipal user) {}
+    public record Binding(UUID roomId, RoomPrincipal user, boolean leaving) {}
 
     private final Map<String, Binding> joined = new ConcurrentHashMap<>();
     private final StringRedisTemplate redis;
-    private static final DefaultRedisScript<Long> AUTHORIZED = new DefaultRedisScript<>("""
-            if redis.call('HGET', KEYS[1], 'active') == 'true'
-                and redis.call('HGET', KEYS[2], ARGV[1]) == ARGV[2] then return 1 end
-            return 0
-            """, Long.class);
+    private final DefaultRedisScript<Long> authorizedLua;
+
+    public boolean joined(String sessionId) {
+        Binding binding = joined.get(sessionId);
+        return binding != null && authorized(sessionId, binding.roomId());
+    }
 
     public boolean bound(String sessionId, UUID roomId, UUID userId) {
         Binding binding = joined.get(sessionId);
@@ -35,16 +36,21 @@ public class RoomConnections {
 
     public boolean authorized(String sessionId, UUID roomId, boolean expirationNotice) {
         Binding binding = joined.get(sessionId);
-        if (binding == null || !binding.roomId().equals(roomId) || binding.user().expired()) return false;
+        if (binding == null || !binding.roomId().equals(roomId) || binding.leaving() || binding.user().expired()) return false;
         // Redis has already expired the metadata by the time the final notice is published.
         if (expirationNotice) return true;
-        return Long.valueOf(1).equals(redis.execute(AUTHORIZED,
-                List.of(KeyFactory.roomMeta(roomId), KeyFactory.roomSessions(roomId)),
-                binding.user().getName(), sessionId));
+        return Long.valueOf(1).equals(redis.execute(authorizedLua, List.of(KeyFactory.roomMeta(roomId)),
+                roomId.toString(), binding.user().getName(), sessionId));
     }
 
-    public Binding bind(String sessionId, UUID roomId, RoomPrincipal user) {
-        return joined.put(sessionId, new Binding(roomId, user));
+    public void bind(String sessionId, UUID roomId, RoomPrincipal user) {
+        joined.put(sessionId, new Binding(roomId, user, false));
+    }
+
+    // The transport close event can run before the controller receives an explicit LEAVE.
+    public void markLeaving(String sessionId, UUID roomId) {
+        joined.computeIfPresent(sessionId, (key, binding) -> binding.roomId().equals(roomId)
+                ? new Binding(roomId, binding.user(), true) : binding);
     }
 
     public Binding remove(String sessionId, UUID roomId) {

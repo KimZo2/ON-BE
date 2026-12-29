@@ -86,17 +86,8 @@ public class RoomService {
         }
     }
 
-    public RoomPageResponse guestRoom(int size) {
-        UUID id = guestRoom.getId();
-        if (id != null) {
-            String key = id.toString();
-            Map<String, String> hash = roomListRepository.findRoomsAsHashes(List.of(key)).getFirst();
-            if (KeyFactory.VALUE_PUBLIC.equals(hash.get(KeyFactory.FIELD_VISIBILITY))
-                    && KeyFactory.FIELD_TRUE.equals(hash.get(KeyFactory.FIELD_ACTIVE))) {
-                return new RoomPageResponse(1, size, 1, false, List.of(toItem(key, hash)));
-            }
-        }
-        return new RoomPageResponse(1, size, 0, false, List.of());
+    public RoomPageResponse guestRooms(UUID userId, int page, int size) {
+        return guestRoom.list(userId, page, size);
     }
 
     private static RoomListItemResponse toItem(String id, Map<String, String> h) {

@@ -4,18 +4,15 @@ import com.KimZo2.Back.domain.guest.GuestRoom;
 import com.KimZo2.Back.domain.room.dto.JoinResult;
 import com.KimZo2.Back.domain.room.dto.JoinResult.JoinStatus;
 import com.KimZo2.Back.domain.room.repository.RoomRepository;
-import com.KimZo2.Back.domain.roomlogic.dto.UserLeaveDTO;
-import com.KimZo2.Back.domain.roomlogic.repository.PresenceRepository;
+import com.KimZo2.Back.domain.roomlogic.service.LogicService;
 import com.KimZo2.Back.domain.roomparticipation.RoomConnections;
 import com.KimZo2.Back.domain.roomparticipation.RoomConnections.Binding;
 import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import com.KimZo2.Back.domain.roomparticipation.dto.RoomEnterResponseDTO;
 import com.KimZo2.Back.domain.roomparticipation.repository.JoinRepository;
-import com.KimZo2.Back.domain.roomparticipation.repository.RoomCleanUpRepository;
 import com.KimZo2.Back.domain.roomparticipation.repository.RoomFunctionRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataAccessException;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -33,16 +30,12 @@ public class ParticipationService {
     private final PasswordEncoder passwords;
     private final RoomRepository rooms;
     private final JoinRepository joins;
-    private final RoomCleanUpRepository cleanup;
     private final RoomFunctionRepository runtime;
-    private final PresenceRepository presence;
+    private final LogicService logic;
     private final GuestRoom guestRoom;
     private final RoomConnections connections;
     private final SocketRegistry sockets;
     private final SimpMessagingTemplate messages;
-
-    @Value("${app.room.session.presence-ttl-seconds:120}") private int presenceTtlSec;
-    @Value("${app.room.session.userroom-ttl-seconds:360}") private int userRoomTtlSec;
 
     public RoomEnterResponseDTO joinRoom(UUID roomId, RoomPrincipal user, String sessionId, String password) {
         JoinResult result;
@@ -50,8 +43,7 @@ public class ParticipationService {
             if (user.expired() || !allowed(roomId, user, password)) {
                 result = new JoinResult(JoinStatus.CLOSED_OR_NOT_FOUND, 0);
             } else {
-                result = joins.join(roomId, user.id(), user.nickname(), sessionId,
-                        presenceTtlSec, userRoomTtlSec, System.currentTimeMillis(), user.guest());
+                result = joins.join(roomId, user, sessionId, System.currentTimeMillis());
             }
         } catch (DataAccessException e) {
             log.warn("Room lookup failed for {}", roomId, e);
@@ -61,27 +53,29 @@ public class ParticipationService {
         var response = new RoomEnterResponseDTO(roomId, result.status().name(), user.getName(),
                 user.nickname(), user.avatar(), result.count());
         if (result.status() == JoinStatus.OK || result.status() == JoinStatus.ALREADY) {
-            Binding previous = connections.bind(sessionId, roomId, user);
-            if (previous != null && !previous.roomId().equals(roomId)) {
-                release(previous, sessionId, "SELF_LOGOUT");
-            }
+            connections.bind(sessionId, roomId, user);
             String old = result.previousSession();
-            if (old != null && !old.equals(sessionId) && connections.bound(old, roomId, user.id())) {
+            if (old != null && !old.equals(sessionId) && connections.bound(old, result.previousRoom(), user.id())) {
                 sockets.close(old, "Room opened in another connection");
             }
             // A transport disconnect may have finished while Redis was deciding the join.
             if (!sockets.isOpen(sessionId)) {
-                leaveRoom(roomId, sessionId);
+                disconnect(sessionId);
+            } else if (!connections.authorized(sessionId, roomId)) {
+                // A simultaneous second JOIN may have won before the first binding was installed.
+                sockets.close(sessionId, "Room opened in another connection");
             } else {
                 messages.convertAndSend("/topic/room/" + roomId + "/msg", response);
             }
         }
+        // A failed JOIN may still have expired other participants while checking capacity.
+        logic.broadcast(roomId, result, "SESSION_EXPIRED");
         return response;
     }
 
     private boolean allowed(UUID roomId, RoomPrincipal user, String password) {
         if (user.guest()) return guestRoom.allows(roomId); // Lua also checks active and public atomically.
-        if (!runtime.roomExists(roomId)) return false;
+        if (guestRoom.ids().contains(roomId) || !runtime.roomExists(roomId)) return false;
         if (!runtime.roomIsPrivate(roomId)) return true;
         if (password == null || password.isBlank()) return false;
         return rooms.findById(roomId).filter(room -> room.isStatus() && room.isPrivate())
@@ -90,23 +84,24 @@ public class ParticipationService {
 
     public void leaveRoom(UUID roomId, String sessionId) {
         Binding binding = connections.remove(sessionId, roomId);
-        if (binding != null) release(binding, sessionId, "SELF_LOGOUT");
+        if (binding != null) release(binding, sessionId, true);
     }
 
     @EventListener
     public void disconnected(SessionDisconnectEvent event) {
-        String sessionId = event.getSessionId();
-        Binding binding = connections.remove(sessionId);
-        if (binding != null) release(binding, sessionId, "SESSION_EXPIRED");
+        disconnect(event.getSessionId());
     }
 
-    private void release(Binding binding, String sessionId, String reason) {
+    private void disconnect(String sessionId) {
+        Binding binding = connections.remove(sessionId);
+        if (binding != null) release(binding, sessionId, binding.leaving());
+    }
+
+    private void release(Binding binding, String sessionId, boolean explicit) {
         UUID roomId = binding.roomId();
-        String userId = binding.user().getName();
-        Long removed = cleanup.removeUser(roomId, userId, sessionId, 0);
-        presence.deleteSession(roomId, binding.user().id(), sessionId);
-        if (Long.valueOf(1).equals(removed)) {
-            messages.convertAndSend("/topic/room/" + roomId + "/leave", new UserLeaveDTO(userId, reason));
-        }
+        long now = System.currentTimeMillis();
+        JoinResult change = explicit ? joins.leave(roomId, binding.user(), sessionId, now)
+                : joins.disconnect(roomId, binding.user(), sessionId, now);
+        logic.broadcast(roomId, change, explicit ? "SELF_LOGOUT" : "SESSION_EXPIRED");
     }
 }
