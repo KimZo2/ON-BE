@@ -1,61 +1,66 @@
 package com.KimZo2.Back.global.config;
 
-import com.KimZo2.Back.domain.member.repository.MembersRepository;
-import com.KimZo2.Back.global.exception.CustomException;
-import com.KimZo2.Back.global.exception.ErrorCode;
+import com.KimZo2.Back.domain.roomparticipation.RoomConnections;
+import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import lombok.RequiredArgsConstructor;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.messaging.support.MessageHeaderAccessor;
 import org.springframework.stereotype.Component;
 
-import java.security.Principal;
+import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Component
 @RequiredArgsConstructor
 public class SubscribeGuard implements ChannelInterceptor {
-
-    private final MembersRepository membersRepository;
-
-    private static final Pattern ROOM_TOPIC =
-            Pattern.compile("^/topic/room\\.([^.]+)(?:\\..+)?$");
+    private final RoomConnections connections;
+    private static final Pattern ROOM = Pattern.compile(
+            "^/(app|topic)/room/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})/([a-z-]+)$");
+    private static final Set<String> TOPICS = Set.of("msg", "leave", "expiration", "notification", "pos", "pos-snapshot", "chat");
+    private static final Set<String> GUEST_ACTIONS = Set.of("msg", "leave", "expiration", "notification", "ping");
+    private static final Set<String> COMMANDS = Set.of("leave", "ping", "move", "sync", "chat");
 
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
-        StompHeaderAccessor acc =
-                MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
-        if (acc == null) return message;
+        var frame = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
+        if (frame == null) return message;
+        boolean subscribe = frame.getCommand() == StompCommand.SUBSCRIBE;
+        if (!subscribe && frame.getCommand() != StompCommand.SEND) return message;
+        String dest = frame.getDestination();
+        if (dest == null || !(frame.getUser() instanceof RoomPrincipal user)) return null;
+        if (subscribe && dest.equals("/user/queue/join")) return message;
+        if (subscribe && !user.guest() && (dest.equals("/user/queue/pos-snapshot")
+                || dest.equals("/user/queue/move-ack"))) return message;
 
-        if (StompCommand.SUBSCRIBE.equals(acc.getCommand())) {
-            String dest = acc.getDestination();
-            if (dest == null) throw new CustomException(ErrorCode.INVALID_DESTINATION);
+        var match = ROOM.matcher(dest);
+        if (!match.matches() || !match.group(1).equals(subscribe ? "topic" : "app")) return null;
+        String action = match.group(3);
+        if (!subscribe && action.equals("join")) return message;
+        if (!(subscribe ? TOPICS : COMMANDS).contains(action)) return null;
+        if (user.guest() && !GUEST_ACTIONS.contains(action)) return null;
+        return connections.authorized(frame.getSessionId(), UUID.fromString(match.group(2))) ? message : null;
+    }
 
-            if (dest.startsWith("/user/queue/join")) {
-                return message;
+    // A broker subscription can outlive a leave, a takeover or the underlying guest session.
+    public ChannelInterceptor outbound() {
+        return new ChannelInterceptor() {
+            @Override
+            public Message<?> preSend(Message<?> message, MessageChannel channel) {
+                var headers = message.getHeaders();
+                if (SimpMessageHeaderAccessor.getMessageType(headers) != SimpMessageType.MESSAGE) return message;
+                String dest = SimpMessageHeaderAccessor.getDestination(headers);
+                if (dest == null || !dest.startsWith("/topic/")) return message;
+                var match = ROOM.matcher(dest);
+                return match.matches() && connections.authorized(SimpMessageHeaderAccessor.getSessionId(headers),
+                        UUID.fromString(match.group(2)), match.group(3).equals("expiration")) ? message : null;
             }
-
-            Matcher m = ROOM_TOPIC.matcher(dest);
-            if (m.matches()) {
-                Principal principal = acc.getUser();
-                if (principal == null) {
-                    throw new CustomException(ErrorCode.NOT_LOGIN_USER);
-                }
-
-                UUID roomId = UUID.fromString(m.group(1));
-                String userId = principal.getName();
-
-                if (!membersRepository.isMember(roomId, userId)) {
-                    throw new CustomException(ErrorCode.ROOM_ACCESS_DENIED);
-                }
-                return message;
-            }
-        }
-        return message;
+        };
     }
 }

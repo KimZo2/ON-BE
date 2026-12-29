@@ -47,3 +47,5 @@ jwt:
 
 app:
   frontend-uri: http://localhost:3000
+  guest:
+    room-id: 59e60b08-d70a-43c6-a719-5ed586aaf365

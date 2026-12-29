@@ -90,13 +90,17 @@ public class JwtUtil {
                 .compact();
     }
 
-    // accessToken 인증정보 추출
-    public Authentication getAuthenticationFromAccessToken(String token) {
-        Claims claims = Jwts.parser()
+    public Claims readAccessClaims(String token) {
+        return Jwts.parser()
                 .verifyWith((SecretKey) accessKey)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
+    }
+
+    // accessToken 인증정보 추출
+    public Authentication getAuthenticationFromAccessToken(String token) {
+        Claims claims = readAccessClaims(token);
 
         // Null-safe 하게 권한 정보 추출
         String authoritiesClaim = claims.get("authorities", String.class);

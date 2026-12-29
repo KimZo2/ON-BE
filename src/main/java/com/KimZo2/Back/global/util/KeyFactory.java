@@ -5,6 +5,7 @@ import java.util.UUID;
 public final class KeyFactory {
 
     public static String roomMeta(UUID r)          { return "rooms:" + r; }
+    public static String roomSessions(UUID r)     { return "rooms:" + r + ":sessions"; }
     public static String roomMembers(UUID r)       { return "rooms:" + r + ":members"; }
     public static String roomPos(UUID r)           { return "rooms:" + r + ":pos"; }
     public static String roomSeen(UUID r)          { return "rooms:" + r + ":seen"; }

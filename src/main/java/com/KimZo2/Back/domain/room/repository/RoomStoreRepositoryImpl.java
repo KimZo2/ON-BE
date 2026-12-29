@@ -1,89 +1,66 @@
 package com.KimZo2.Back.domain.room.repository;
 
+import com.KimZo2.Back.global.entity.Room;
+import com.KimZo2.Back.global.exception.CustomException;
+import com.KimZo2.Back.global.exception.ErrorCode;
 import com.KimZo2.Back.global.util.KeyFactory;
 import lombok.RequiredArgsConstructor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Repository;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
-
-@Component
+@Repository
 @RequiredArgsConstructor
 public class RoomStoreRepositoryImpl implements RoomStoreRepository {
-    private static final Logger log = LoggerFactory.getLogger(RoomStoreRepositoryImpl.class);
-
-    private final StringRedisTemplate redisTemplate;
+    private final StringRedisTemplate redis;
     private final DefaultRedisScript<Long> createRoomLua;
 
-    /**
-     * 방 이름이 겹치지 않도록 잠금 역할을 하는 키
-     * setIfAbsent = SETNX (=key가 없을 때만 세팅)
-     */
-    @Override
-    public boolean lockRoomName(String roomName, String roomId, Duration roomTTL) {
-        String key = KeyFactory.roomName(roomName);
-        Boolean ok = redisTemplate.opsForValue().setIfAbsent(key, roomId, roomTTL);
-        return Boolean.TRUE.equals(ok);
+    // Only the failed attempt can release its reservation. No other room shares these UUID keys.
+    private static final DefaultRedisScript<Long> DISCARD = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
+            redis.call('DEL', KEYS[2], KEYS[6], KEYS[7], KEYS[8], KEYS[9], KEYS[10], KEYS[11])
+            redis.call('SREM', KEYS[3], ARGV[1])
+            redis.call('ZREM', KEYS[4], ARGV[1])
+            redis.call('ZREM', KEYS[5], ARGV[1])
+            return 1
+            """, Long.class);
+
+    private String nameKey(Room room) {
+        return KeyFactory.roomName(room.getName().trim().toLowerCase(Locale.ROOT));
     }
 
     @Override
-    public void createRoomRuntime(UUID roomId, String roomName, boolean isPrivate, UUID creatorId, int max, int roomType, Duration ttl, long nowMs) {
-        String roomIdStr = roomId.toString();
-
-        // KEYS 리스트 준비
-        List<String> keys = List.of(
-                KeyFactory.roomMeta(roomId),       // KEYS[1]
-                KeyFactory.roomMembers(roomId),    // KEYS[2]
-                KeyFactory.roomPos(roomId),        // KEYS[3]
-                KeyFactory.roomSeen(roomId),       // KEYS[4]
-                KeyFactory.roomActive(),           // KEYS[5]
-                KeyFactory.roomHot(),              // KEYS[6]
-                KeyFactory.roomPublic(),           // KEYS[7]
-                KeyFactory.roomNotify(roomId)      // KEYS[8]
-        );
-
-        // ARGV 값들을 문자열로 준비
-        String[] args = {
-                roomIdStr,                         // ARGV[1]
-                roomName,                          // ARGV[2]
-                isPrivate ? "1" : "0",             // ARGV[3]
-                creatorId.toString(),              // ARGV[4]
-                String.valueOf(max),               // ARGV[5]
-                String.valueOf(roomType),          // ARGV[6]
-                String.valueOf(ttl.toSeconds()),   // ARGV[7]
-                String.valueOf(nowMs)              // ARGV[8]
-        };
-
-        redisTemplate.execute(createRoomLua, keys, args);
-    }
-
-    @Override
-    public void releaseNameLock(String roomName) {
-        redisTemplate.delete(KeyFactory.roomName(roomName));
-    }
-
-    @Override
-    public void deleteRoomRuntimeIfPresent(UUID roomId) {
-        String key = KeyFactory.roomMeta(roomId);
-
-        try {
-            Boolean exists = redisTemplate.hasKey(key);
-            if (Boolean.TRUE.equals(exists)) {
-                redisTemplate.delete(key);
-            }
-        } catch (Exception e) {
-            // 모니터링만 하도록
-            log.warn("RedisRoomStore - Redis 런타임 삭제 실패 roomId={}", roomId, e);
+    public void reserveName(Room room) {
+        if (!Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(nameKey(room), room.getId().toString(),
+                Duration.ofSeconds(60)))) {
+            throw new CustomException(ErrorCode.DUPLICATE_ROOM_NAME);
         }
     }
 
-    // String -> byte 변환기
-    private byte[] b(String s){ return s.getBytes(StandardCharsets.UTF_8); }
+    @Override
+    public void publish(Room room) {
+        UUID id = room.getId();
+        // A zero roomTime is reserved for the persistent local study room.
+        long ttl = Duration.ofHours(room.getRoomTime()).toSeconds();
+        Long result = redis.execute(createRoomLua, List.of(nameKey(room), KeyFactory.roomMeta(id),
+                        KeyFactory.roomActive(), KeyFactory.roomHot(), KeyFactory.roomPublic(), KeyFactory.roomNotify(id)),
+                id.toString(), room.getName(), room.isPrivate() ? "1" : "0", room.getCreator().getId().toString(),
+                String.valueOf(room.getMaxParticipants()), String.valueOf(room.getRoomType()), String.valueOf(ttl),
+                String.valueOf(room.getCreatedAt().toInstant().toEpochMilli()));
+        if (result == null || result != 1) throw new CustomException(ErrorCode.ROOM_CREATION_FAILED);
+    }
+
+    @Override
+    public void discard(Room room) {
+        UUID id = room.getId();
+        redis.execute(DISCARD, List.of(nameKey(room), KeyFactory.roomMeta(id), KeyFactory.roomActive(),
+                KeyFactory.roomHot(), KeyFactory.roomPublic(), KeyFactory.roomNotify(id),
+                KeyFactory.roomMembers(id), KeyFactory.roomPos(id), KeyFactory.roomSeen(id),
+                KeyFactory.roomNicknames(id), KeyFactory.roomSessions(id)), id.toString());
+    }
 }
