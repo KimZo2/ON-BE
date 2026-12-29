@@ -24,6 +24,7 @@ public class RoomStoreRepositoryImpl implements RoomStoreRepository {
     private static final DefaultRedisScript<Long> DISCARD = new DefaultRedisScript<>("""
             if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
             redis.call('DEL', KEYS[2], KEYS[6], KEYS[7], KEYS[8], KEYS[9], KEYS[10], KEYS[11])
+            redis.call('DEL', KEYS[2] .. ':grace', KEYS[2] .. ':moveBudget')
             redis.call('SREM', KEYS[3], ARGV[1])
             redis.call('ZREM', KEYS[4], ARGV[1])
             redis.call('ZREM', KEYS[5], ARGV[1])

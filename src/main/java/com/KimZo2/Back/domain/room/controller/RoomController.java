@@ -98,7 +98,7 @@ public class RoomController {
             @Max(value = 6, message = "사이즈는 최대 6까지 가능합니다.") int size
     ) {
         RoomPageResponse response = auth.getPrincipal() instanceof RoomPrincipal user && user.guest()
-                ? roomService.guestRoom(size) : roomService.searchRoom(page, size);
+                ? roomService.guestRooms(user.id(), page, size) : roomService.searchRoom(page, size);
         return ApiResponse.onSuccess(response);
     }
 }

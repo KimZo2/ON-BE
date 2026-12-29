@@ -1,137 +1,83 @@
 package com.KimZo2.Back.domain.roomlogic.service;
 
-import com.KimZo2.Back.domain.roomlogic.dto.LogicCode;
-import com.KimZo2.Back.domain.roomlogic.dto.MoveAck;
-import com.KimZo2.Back.domain.roomlogic.dto.MoveCommand;
-import com.KimZo2.Back.domain.roomlogic.dto.Snapshot;
+import com.KimZo2.Back.domain.room.dto.JoinResult;
 import com.KimZo2.Back.domain.room.dto.RoomPosResponseDTO;
+import com.KimZo2.Back.domain.roomlogic.dto.*;
 import com.KimZo2.Back.domain.roomlogic.repository.PositionRepository;
 import com.KimZo2.Back.domain.roomlogic.repository.PresenceRepository;
-import com.KimZo2.Back.domain.roomlogic.repository.RateLimitRepository;
+import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
-
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class LogicService {
+    private final PresenceRepository presence;
+    private final PositionRepository positions;
+    private final SimpMessagingTemplate messages;
+    @Value("${app.room.session.presence-ttl-seconds:120}") private int presenceTtl;
+    @Value("${app.room.session.userroom-ttl-seconds:360}") private int roomTtl;
 
-    private final PresenceRepository presenceRepository;
-    private final PositionRepository positionRepository;
-    private final RateLimitRepository rateRepository;
-    private final SimpMessagingTemplate msg;
+    // Keep versions only. A late flush must never replay coordinates from a prior connection.
+    private final Map<UUID, Map<UUID, Long>> pending = new ConcurrentHashMap<>();
 
-    @Value("${app.room.session.presence-ttl-seconds:120}") private int presenceTtlSec;
-    @Value("${app.room.session.userroom-ttl-seconds:360}") private int userRoomTtlSec;
-
-    @Value("${app.room.move.window-sec:5}")  private int moveWindowSec;
-    @Value("${app.room.move.max-per-window:50}") private int moveMaxPerWindow;
-
-    // 배치 브로드캐스트 큐
-    // Map<방 ID, Map<유저 ID, 최종 좌표 객체>>
-    private final Map<UUID, Map<UUID, RoomPosResponseDTO>> deltaMaps = new ConcurrentHashMap<>();
-
-    // 유저 세션 업데이트
-    // ping 올 때마다 업데이트
-    public void updateSession(UUID roomId, UUID userId, String sessionId, long nowMs) {
-        presenceRepository.updateSession(roomId, userId, sessionId, presenceTtlSec, userRoomTtlSec, nowMs);
+    public void updateSession(UUID roomId, UUID userId, String sessionId, long now) {
+        presence.updateSession(roomId, userId, sessionId, presenceTtl, roomTtl, now);
     }
 
-    // 유저 x,y 좌표 업데이트
-    public MoveAck updatePosition(UUID roomId, UUID userId, String sessionId, MoveCommand cmd) {
+    public MoveAck updatePosition(UUID roomId, RoomPrincipal user, String sessionId, MoveCommand cmd) {
         long now = System.currentTimeMillis();
-
-        // 요청 빈도 제한 -> 5초 안에 50번 요청 하면 비정상 요청 처리
-        // Client인 Parser 부분의 반복적인 요청으로 인해 이는 잠시 미룸
-//        long c = rateRepository.incrWithWindow(KeyFactory.moveRate(roomId, userId), moveWindowSec);
-//        if (c > moveMaxPerWindow) return ack(false, LogicCode.RATE_LIMIT, cmd.getSeq(), now);
-
-        String nickname = cmd.getNickname();
-        double x = cmd.getX();
-        double y = cmd.getY();
-        long seq = cmd.getSeq();
-        String direction = cmd.getDirection();
-        boolean isMoving = cmd.getIsMoving();
-        int avatar = cmd.getAvatar();
-
-        var res = positionRepository.userMoveLogic(
-                roomId, userId, sessionId,
-                nickname, x, y, now,
-                Optional.ofNullable(cmd.getSeq()).orElse(0L),
-                presenceTtlSec, direction, avatar, isMoving
-        );
-
-        if ("NOT_MEMBER".equals(res.status())) return ack(false, LogicCode.valueOf("NOT_MEMBER"), cmd.getSeq(), now);
-
-        // 맵을 가져오거나 새로 생성
-        Map<UUID, RoomPosResponseDTO> roomUpdates = deltaMaps.computeIfAbsent(
-                roomId,
-                k -> new ConcurrentHashMap<>()
-        );
-
-        // 유저 ID를 키로 최종 좌표를 덮어씌우기
-        roomUpdates.put(
-                userId,
-                new RoomPosResponseDTO(userId, nickname, x, y, seq, direction, avatar, isMoving)
-        );
-
-        return ack(true, LogicCode.valueOf("OK"), cmd.getSeq(), now);
+        if (!cmd.valid(user.guest())) return new MoveAck(roomId, false, LogicCode.OUT_OF_BOUNDS, 0, now, 0);
+        var result = positions.move(roomId, user, sessionId, cmd, now);
+        if (result.status() != LogicCode.OK) return new MoveAck(roomId, false, result.status(), result.seq(), now, 0);
+        var pos = result.position();
+        // Both takeoff and landing must be visible even when two jumps occur within one batch.
+        if (!pos.isMoving() || result.jumpChanged()) {
+            publish(roomId, Map.of(user.id(), pos.version()));
+        } else {
+            pending.compute(roomId, (id, changes) -> {
+                if (changes == null) changes = new HashMap<>();
+                changes.merge(user.id(), pos.version(), Math::max);
+                return changes;
+            });
+        }
+        return new MoveAck(roomId, true, LogicCode.OK, pos.seq(), now, pos.version());
     }
 
-    // 유저 방 입장 후 -> 기존 방 인원 좌표 스냅샷
-    public Snapshot loadSnapshot(UUID roomId, UUID userId) {
-        var positions = positionRepository.loadAll(roomId);
-        Snapshot s = new Snapshot();
-        s.setPositions(positions);
-        s.setServerTs(System.currentTimeMillis());
-        return s;
+    public Snapshot loadSnapshot(UUID roomId, UUID userId, String sessionId) {
+        var values = positions.snapshot(roomId, userId, sessionId);
+        return values == null ? null : new Snapshot(roomId, values, System.currentTimeMillis());
     }
 
-    private MoveAck ack(boolean ok, LogicCode code, Long seq, long serverTs) {
-        var m = new MoveAck();
-        m.setOk(ok);
-        m.setCode(code);
-        m.setAppliedSeq(seq);
-        m.setServerTs(serverTs);
-        return m;
+    public void broadcast(UUID roomId, JoinResult result, String reason) {
+        for (var departure : result.departures()) {
+            messages.convertAndSend("/topic/room/" + departure.roomId() + "/leave",
+                    new UserLeaveDTO(departure.userId(), departure.roomId().equals(roomId) ? reason : "SELF_LOGOUT",
+                            departure.version()));
+        }
+        RoomPosResponseDTO pos = result.position();
+        if (pos != null) publish(roomId, Map.of(pos.userId(), pos.version()));
     }
 
-    // 큐에 저장되어 있는 유저의 움직임을 60Hz로 보내는 로직
-    @Scheduled(fixedDelayString = "#{1000 / (${app.room.broadcast.batch-hz:60})}")
+    @Scheduled(fixedDelay = 50)
     public void flushBatches() {
-        for (var e : deltaMaps.entrySet()) {
-            UUID roomId = e.getKey();
+        for (UUID id : pending.keySet()) {
+            var changes = pending.remove(id);
+            if (changes != null) publish(id, changes);
+        }
+    }
 
-            Map<UUID, RoomPosResponseDTO> updatesMap = e.getValue();
-
-            // 맵에서 모든 업데이트를 가져온 후 맵을 클리어
-            Map<UUID, RoomPosResponseDTO> updatesToSend = new HashMap<>();
-
-            /**
-             * Lock을 사용하기에 안전하지만 lock을 잡는 동안 updatePosition의 스레드들이 멈춰서
-             * 처리율 측면에서는 약간의 성능 저하가 발생할 수도 있다.
-             */
-            synchronized (updatesMap) { // updateMap Lock
-                if (updatesMap.isEmpty()) continue;
-                updatesToSend.putAll(updatesMap);
-                updatesMap.clear();
-            }
-
-            List<RoomPosResponseDTO> updates = new ArrayList<>(updatesToSend.values());
-
-            if (!updates.isEmpty()) {
-                Map<String,Object> frame = Map.of("updates", updates, "serverTs", Instant.now().toEpochMilli());
-                msg.convertAndSend("/topic/room/" + roomId + "/pos", frame);
-            }
+    private void publish(UUID roomId, Map<UUID, Long> versions) {
+        var updates = positions.current(roomId, versions);
+        if (!updates.isEmpty()) {
+            messages.convertAndSend("/topic/room/" + roomId + "/pos",
+                    Map.of("roomId", roomId, "updates", updates, "serverTs", System.currentTimeMillis()));
         }
     }
 }

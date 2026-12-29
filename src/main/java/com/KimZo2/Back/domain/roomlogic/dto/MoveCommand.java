@@ -1,48 +1,18 @@
 package com.KimZo2.Back.domain.roomlogic.dto;
 
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
-@Data
-@NoArgsConstructor
-@AllArgsConstructor
-@Builder
-public class MoveCommand {
-    private String nickname;
+import java.util.Set;
 
-    // 절대 좌표 모드
-    private Double x;
-    private Double y;
+@JsonIgnoreProperties(ignoreUnknown = true)
+public record MoveCommand(Double x, Double y, Long seq, String direction, Boolean isMoving, boolean jumping) {
+    private static final Set<String> DIRECTIONS = Set.of("up", "down", "left", "right");
 
-    // 순서/동기화
-    private Long seq;
-
-    // 방향 : "up" , "down" , "left" , "right"
-    private String direction;
-
-    private Boolean isMoving;
-
-    // 아바타 번호
-    private int avatar;
-
-    /**
-     * 기본 형식 검증: (x,y) 또는 (dx,dy) 중 하나는 필수, NaN 금지, seq >= 0
-     */
-    public void validateOrThrow() {
-        boolean hasAbs = (x != null && y != null);
-        if (!hasAbs) {
-            throw new IllegalArgumentException("Either (x,y) or (dx,dy) must be provided.");
-        }
-        if (x != null && (x.isNaN() || x.isInfinite())) {
-            throw new IllegalArgumentException("x must be a finite number.");
-        }
-        if (y != null && (y.isNaN() || y.isInfinite())) {
-            throw new IllegalArgumentException("y must be a finite number.");
-        }
-        if (seq == null || seq < 0) {
-            throw new IllegalArgumentException("seq must be non-negative.");
-        }
+    public boolean valid(boolean guest) {
+        // Existing member maps use a different coordinate space from the school.
+        return x != null && y != null && Double.isFinite(x) && Double.isFinite(y)
+                && x >= 0 && y >= 0 && x <= (guest ? 3120 : 16384) && y <= (guest ? 992 : 16384)
+                && seq != null && seq >= 0 && seq <= 9_999_999_999_999L
+                && direction != null && DIRECTIONS.contains(direction) && isMoving != null;
     }
 }
