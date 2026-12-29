@@ -21,21 +21,23 @@ class JoinRepositoryImpl implements JoinRepository {
     private final DefaultRedisScript<List> joinRoomLua;
 
     @Override
-    public JoinResult join(UUID roomId, UUID userId, String nickname, String sessionId, int presenceTtlSec, int userRoomTtlSec, long nowMs) {
+    public JoinResult join(UUID roomId, UUID userId, String nickname, String sessionId, int presenceTtlSec, int userRoomTtlSec, long nowMs, boolean guest) {
         List<String> keys = List.of(
                 KeyFactory.roomMeta(roomId),
                 KeyFactory.roomMembers(roomId),
                 KeyFactory.userRoom(userId),
                 KeyFactory.presence(roomId, userId, sessionId),
                 KeyFactory.roomHot(),
-                KeyFactory.roomNicknames(roomId)
+                KeyFactory.roomNicknames(roomId),
+                KeyFactory.roomSessions(roomId),
+                KeyFactory.roomSeen(roomId)
         );
         List<String> argv = List.of(
                 String.valueOf(userId),
                 nickname,
                 String.valueOf(presenceTtlSec),
                 String.valueOf(userRoomTtlSec),
-                String.valueOf(nowMs)
+                String.valueOf(nowMs), sessionId, roomId.toString(), guest ? "1" : "0"
         );
 
         try {
@@ -54,7 +56,7 @@ class JoinRepositoryImpl implements JoinRepository {
                 // 방 입장 OK
                 case 0  -> new JoinResult(JoinStatus.OK, count);
                 // 이미 방에 있는 회원
-                case 4  -> new JoinResult(JoinStatus.ALREADY, count);
+                case 4  -> new JoinResult(JoinStatus.ALREADY, count, (String) out.get(2));
                 // 방 상태 FULL
                 case 3  -> new JoinResult(JoinStatus.FULL, count);
                 // 방이 현재 없거나 닫혀있는 경우

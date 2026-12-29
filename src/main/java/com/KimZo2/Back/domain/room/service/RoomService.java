@@ -2,6 +2,8 @@ package com.KimZo2.Back.domain.room.service;
 
 import com.KimZo2.Back.domain.member.repository.MemberRepository;
 import com.KimZo2.Back.domain.room.dto.RoomCreateDTO;
+import com.KimZo2.Back.domain.room.dto.RoomCreated;
+import com.KimZo2.Back.domain.guest.GuestRoom;
 import com.KimZo2.Back.domain.room.dto.RoomListItemResponse;
 import com.KimZo2.Back.domain.room.dto.RoomPageResponse;
 import com.KimZo2.Back.global.entity.Member;
@@ -17,11 +19,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Duration;
 import java.util.*;
 
 @Service
@@ -30,99 +29,80 @@ public class RoomService {
 
     private static final Logger log = LoggerFactory.getLogger(RoomService.class);
 
-
     private final MemberRepository memberRepository;
     private final PasswordEncoder passwordEncoder;
     private final RoomRepository roomRepository;
     private final RoomStoreRepository roomStoreRepository;
     private final RoomListRepository roomListRepository;
+    private final GuestRoom guestRoom;
+    private final TransactionTemplate transactions;
 
-    // 방 생성 -> PostGre랑 Redis에 모두 저장 필요
-    @Transactional
-    public String createRoom(RoomCreateDTO dto) {
-        String creatorNickname = dto.getCreatorNickname();
+    public RoomCreated createRoom(RoomCreateDTO dto, UUID memberId) {
+        if (dto.getName() == null || dto.getName().isBlank() || dto.getName().length() > 255
+                || dto.getRoomTime() <= 0 || dto.getMaxParticipants() <= 0) {
+            throw new CustomException(ErrorCode.INVALID_INPUT_VALUE);
+        }
+        if (dto.isPrivate() && (dto.getPassword() == null || dto.getPassword().isBlank())) {
+            throw new CustomException(ErrorCode.PASSWORD_REQUIRED_FOR_PRIVATE_ROOM);
+        }
+        Member creator = memberRepository.findById(memberId)
+                .orElseThrow(() -> new CustomException(ErrorCode.MEMBER_NOT_FOUND));
+        Room room = Room.builder().name(dto.getName().trim()).creator(creator)
+                .maxParticipants(dto.getMaxParticipants()).roomTime(dto.getRoomTime())
+                .roomType(dto.getRoomType()).build();
+        if (dto.isPrivate()) room.makePrivate(passwordEncoder.encode(dto.getPassword()));
 
-        // member 정보 찾기
-        Member creator = memberRepository.findByNickname(creatorNickname);
-        if(creator == null) throw new CustomException(ErrorCode.MEMBER_NOT_FOUND);
-
-        // roomId 생성
-        UUID roomId = UUID.randomUUID();
-
-        // TTL 시간 설정
-        Duration roomTTL = Duration.ofHours(dto.getRoomTime());
-
-        // 활성화 되어 있는 방 중 중복 이름 판단 - Redis
-        String roomName = dto.getName().trim().toLowerCase(Locale.ROOT); // 소문자/대문자/띄어쓰기 방 이름 모두 중복 판단
-        if(!validateDuplicatedRoomName(roomName, roomId, roomTTL)){
-            throw new CustomException(ErrorCode.DUPLICATE_ROOM_NAME);
+        // Mint the UUID once. Only expose a committed room to STOMP and the public index.
+        try {
+            transactions.executeWithoutResult(tx -> {
+                roomRepository.saveAndFlush(room);
+                roomStoreRepository.reserveName(room);
+            });
+        } catch (CustomException e) {
+            throw e; // A competing reservation belongs to another room.
+        } catch (RuntimeException e) {
+            if (room.getId() != null) discardRuntime(room);
+            log.error("Room transaction failed for {}", room.getId(), e);
+            throw new CustomException(ErrorCode.ROOM_CREATION_FAILED);
         }
 
-        // PostGre 레코드 생성
-        Room newRoom = Room.builder()
-                .name(dto.getName())
-                .maxParticipants(dto.getMaxParticipants())
-                .isPrivate(false)
-                .roomTime(dto.getRoomTime())
-                .roomType(dto.getRoomType()) // 룸 타입 일단 defualt 1
-                .creator(creator)
-                .build();
-
-        // room private, 비밀번호 Encode 설정
-        if(dto.isPrivate()) {
-            String pwdRaw = dto.getPassword();
-            if(pwdRaw == null || pwdRaw.isBlank()) throw new CustomException(ErrorCode.PASSWORD_REQUIRED_FOR_PRIVATE_ROOM);
-            newRoom.makePrivate(passwordEncoder.encode(pwdRaw));
+        try {
+            roomStoreRepository.publish(room);
+            return new RoomCreated(room.getId());
+        } catch (RuntimeException e) {
+            // The original transaction is over. Compensate independently even if Redis is unavailable.
+            discardRuntime(room);
+            roomRepository.deleteById(room.getId());
+            log.error("Failed to publish room {}", room.getId(), e);
+            throw new CustomException(ErrorCode.ROOM_CREATION_FAILED);
         }
-
-        // PostGre 커밋 (영속성 컨텍스트에만 들어가 있는 상태)
-        roomRepository.save(newRoom);
-
-        // 트랜잭션 동기화
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            // 해당 블록은 DB 트랜잭션이 성공적으로 'Commit'이 된 직후 실행
-            @Override
-            public void afterCommit() {
-                try {
-                    long now = System.currentTimeMillis();
-                    roomStoreRepository.createRoomRuntime(
-                            roomId,
-                            dto.getName(),
-                            dto.isPrivate(),
-                            creator.getId(),
-                            dto.getMaxParticipants(),
-                            dto.getRoomType(),
-                            roomTTL,
-                            now
-                    );
-                    log.info("Redis runtime room created successfully for room: {}", roomId);
-                } catch (Exception e) {
-                    log.error("CRITICAL: DB committed but Redis failed to create runtime room. RoomID: {}", roomId, e);
-
-                    // redis에 존재하는 더미데이터 삭제
-                    roomStoreRepository.releaseNameLock(roomName);
-                    roomStoreRepository.deleteRoomRuntimeIfPresent(roomId);
-
-                    // 보상 트랜잭션 구축
-                    try {
-                        // RDB roomId 데이터 삭제
-                        roomRepository.deleteById(roomId);
-                        log.info("Manual rollback for DB successful. RoomID: {}", roomId);
-                    } catch (Exception dbEx) {
-                        log.error("FATAL: Failed to rollback DB after Redis failure. Manual intervention required. RoomID: {}", roomId, dbEx);
-                    }
-
-                    throw new CustomException(ErrorCode.ROOM_CREATION_FAILED);
-                }
-            }
-        });
-
-        return "방 생성 완료";
     }
 
-    // 방 이름 중복 조회 -> 현재 방의 상태가 active인 방 중 중복 이름 존재하는지 확인하는 로직
-    public boolean validateDuplicatedRoomName(String roomName, UUID roomId, Duration roomTTL) {
-        return roomStoreRepository.lockRoomName(roomName, roomId.toString(), roomTTL);
+    private void discardRuntime(Room room) {
+        try {
+            roomStoreRepository.discard(room);
+        } catch (RuntimeException ex) {
+            log.error("Room cleanup failed for {}", room.getId(), ex);
+        }
+    }
+
+    public RoomPageResponse guestRoom(int size) {
+        UUID id = guestRoom.getId();
+        if (id != null) {
+            String key = id.toString();
+            Map<String, String> hash = roomListRepository.findRoomsAsHashes(List.of(key)).getFirst();
+            if (KeyFactory.VALUE_PUBLIC.equals(hash.get(KeyFactory.FIELD_VISIBILITY))
+                    && KeyFactory.FIELD_TRUE.equals(hash.get(KeyFactory.FIELD_ACTIVE))) {
+                return new RoomPageResponse(1, size, 1, false, List.of(toItem(key, hash)));
+            }
+        }
+        return new RoomPageResponse(1, size, 0, false, List.of());
+    }
+
+    private static RoomListItemResponse toItem(String id, Map<String, String> h) {
+        return new RoomListItemResponse(id, h.getOrDefault("roomName", ""),
+                toInt(h.get("roomCurrentPersonCnt"), 0), toInt(h.get("roomMaximumPersonCnt"), 0),
+                toInt(h.get("roomBackgroundImg"), 1));
     }
 
     // 방 조회
@@ -175,13 +155,7 @@ public class RoomService {
                 continue; }
 
             // DTO 매핑
-            items.add(new RoomListItemResponse(
-                    id,
-                    h.getOrDefault("roomName", ""),
-                    toInt(h.get("roomCurrentPersonCnt"), 0),
-                    toInt(h.get("roomMaximumPersonCnt"), 0),
-                    toInt(h.get("roomBackgroundImg"), 1)
-            ));
+            items.add(toItem(id, h));
         }
 
         if (items.size() > s) {

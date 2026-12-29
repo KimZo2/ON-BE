@@ -9,7 +9,8 @@ import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.handler.annotation.Payload;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.messaging.simp.annotation.SendToUser;
+import com.KimZo2.Back.domain.roomlogic.dto.MoveAck;
 import org.springframework.stereotype.Controller;
 
 import java.security.Principal;
@@ -19,7 +20,6 @@ import java.util.UUID;
 @Controller
 @RequiredArgsConstructor
 public class LogicController {
-    private final SimpMessagingTemplate msg;
     private final LogicService logicService;
 
     // 방 단위 Ping (Presence 유지)
@@ -35,7 +35,8 @@ public class LogicController {
 
     // 좌표 이동
     @MessageMapping("room/{roomId}/move")
-    public void userCoordinate(@DestinationVariable UUID roomId, Principal principal,
+    @SendToUser(value = "/queue/move-ack", broadcast = false)
+    public MoveAck userCoordinate(@DestinationVariable UUID roomId, Principal principal,
                      @Header(name = "simpSessionId") String sessionId,
                      @Payload MoveCommand cmd) {
         UUID userId = UUID.fromString(principal.getName());
@@ -43,18 +44,15 @@ public class LogicController {
         // 검증 (형식/범위/NaN)
 
         // 좌표 업데이트
-        var ack = logicService.updatePosition(roomId, userId, sessionId, cmd);
-
-        msg.convertAndSendToUser(String.valueOf(userId), "/queue/move-ack", ack);
+        return logicService.updatePosition(roomId, userId, sessionId, cmd);
     }
 
     // 초기 스냅샷
     @MessageMapping("room/{roomId}/sync")
-    public void userSYNC(@DestinationVariable UUID roomId, Principal principal) {
+    @SendToUser(value = "/queue/pos-snapshot", broadcast = false)
+    public Snapshot userSYNC(@DestinationVariable UUID roomId, Principal principal) {
         UUID userId = UUID.fromString(principal.getName());
 
-        Snapshot snapshot = logicService.loadSnapshot(roomId, userId);
-
-        msg.convertAndSendToUser(String.valueOf(userId), "/queue/pos-snapshot", snapshot);
+        return logicService.loadSnapshot(roomId, userId);
     }
 }

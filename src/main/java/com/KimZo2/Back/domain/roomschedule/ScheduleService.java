@@ -84,13 +84,14 @@ public class ScheduleService {
         }
 
         for (String roomId : allRoomIds) {
+            long cutoff = System.currentTimeMillis() - presenceTtlSec * 1000L;
             Set<String> expiredUserIds = presenceRepository.findExpiredUserInRoom(roomId, presenceTtlSec);
             if (expiredUserIds.isEmpty()) {
                 continue;
             }
             for (String userId : expiredUserIds) {
                 try {
-                    Long result = roomCleanUpRepository.cleanupExpiredUser(UUID.fromString(roomId), userId);
+                    Long result = roomCleanUpRepository.removeUser(UUID.fromString(roomId), userId, "", cutoff);
 
                     // Repository의 결과에 따라 STOMP 메시지 전송
                     if (result != null && result == 1) {

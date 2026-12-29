@@ -25,7 +25,8 @@ public class PositionRepositoryImpl implements PositionRepository{
                 KeyFactory.presence(roomId, userId, sessionId),
                 KeyFactory.roomPos(roomId),
                 KeyFactory.roomSeen(roomId),
-                KeyFactory.roomHot()
+                KeyFactory.roomHot(),
+                KeyFactory.roomSessions(roomId)
         );
         List<String> argv = List.of(
                 String.valueOf(userId),

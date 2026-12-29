@@ -1,5 +1,7 @@
 package com.KimZo2.Back.global.jwt;
 
+import com.KimZo2.Back.domain.guest.GuestSessions;
+import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import com.KimZo2.Back.global.exception.CustomException;
 import com.KimZo2.Back.global.exception.ErrorCode;
 import io.jsonwebtoken.ExpiredJwtException;
@@ -10,17 +12,13 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
-import org.springframework.util.AntPathMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.Collections;
 import java.util.List;
 
 @Component
@@ -28,6 +26,7 @@ import java.util.List;
 public class JwtAuthFilter extends OncePerRequestFilter {
 
     private final JwtUtil jwtUtil;
+    private final GuestSessions guests;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -43,17 +42,16 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
         try {
             if (token != null) {
-                // Redis 블랙리스트 확인: 이미 로그아웃된 토큰인지 검사
-//                if (redisUtil.get(token) != null) { // Use redisUtil.get
-//                    throw new CustomException(ErrorCode.ALREADY_LOGGED_OUT);
-//                }
-
                 // 토큰 검증
                 jwtUtil.validateAccessToken(token);
 
                 // 인증 정보 SecurityContext에 저장
                 Authentication authentication = jwtUtil.getAuthenticationFromAccessToken(token);
                 SecurityContextHolder.getContext().setAuthentication(authentication);
+            } else if (request.getHeader("Authorization") == null && "GET".equals(request.getMethod())
+                    && "/room".equals(request.getRequestURI())) {
+                guests.find(request).ifPresent(guest -> SecurityContextHolder.getContext().setAuthentication(
+                        new UsernamePasswordAuthenticationToken(RoomPrincipal.guest(guest), null, List.of())));
             }
         } catch (CustomException e) {
             request.setAttribute("exception", e.getErrorCode());

@@ -73,6 +73,6 @@ public class RoomListRepositoryImpl implements RoomListRepository {
         if (ids == null || ids.isEmpty()) return;
 
         // 유령 방 삭제
-        redis.opsForZSet().remove(KeyFactory.roomPublic(), ids.toArray(new String[0]));
+        redis.opsForZSet().remove(KeyFactory.roomPublic(), ids.toArray());
     }
 }

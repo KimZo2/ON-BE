@@ -1,6 +1,10 @@
 package com.KimZo2.Back.domain.room.controller;
 
 import com.KimZo2.Back.domain.room.dto.RoomCreateDTO;
+import com.KimZo2.Back.domain.room.dto.RoomCreated;
+import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
+import org.springframework.security.core.Authentication;
+import java.util.UUID;
 import com.KimZo2.Back.domain.room.dto.RoomPageResponse;
 import com.KimZo2.Back.domain.room.service.RoomService;
 import com.KimZo2.Back.global.exception.ErrorCode;
@@ -14,8 +18,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -25,8 +27,6 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/room")
 @RequiredArgsConstructor
 public class RoomController {
-
-    private static final Logger log = LoggerFactory.getLogger(RoomController.class);
 
     private final RoomService roomService;
 
@@ -49,7 +49,7 @@ public class RoomController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "404",
-                    description = "존재하지 않는 사용자 (AUTH_005)",
+                    description = "존재하지 않는 사용자 (AUTH_004)",
                     content = @Content(schema = @Schema(implementation = ErrorCode.class))
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -64,11 +64,8 @@ public class RoomController {
             )
     })
     @PostMapping
-    public ApiResponse<?> createRoom(@RequestBody RoomCreateDTO dto) {
-
-        String message = roomService.createRoom(dto);
-
-        return ApiResponse.onSuccess(message);
+    public ApiResponse<RoomCreated> createRoom(@RequestBody RoomCreateDTO dto, Authentication auth) {
+        return ApiResponse.onSuccess(roomService.createRoom(dto, UUID.fromString(auth.getName())));
     }
 
     // public 방 조회
@@ -91,7 +88,7 @@ public class RoomController {
                     content = @Content(schema = @Schema(implementation = ApiResponse.class))
             )
     })
-    public ApiResponse<RoomPageResponse> listPublicRooms(
+    public ApiResponse<RoomPageResponse> listPublicRooms(Authentication auth,
             @Parameter(description = "페이지 번호 (1 이상)", example = "1")
             @RequestParam(defaultValue = "1") @Min(value = 1, message = "페이지는 1 이상이어야 합니다.") int page,
 
@@ -100,7 +97,8 @@ public class RoomController {
             @Min(value = 1, message = "사이즈는 1 이상이어야 합니다.")
             @Max(value = 6, message = "사이즈는 최대 6까지 가능합니다.") int size
     ) {
-        RoomPageResponse response = roomService.searchRoom(page, size);
+        RoomPageResponse response = auth.getPrincipal() instanceof RoomPrincipal user && user.guest()
+                ? roomService.guestRoom(size) : roomService.searchRoom(page, size);
         return ApiResponse.onSuccess(response);
     }
 }
