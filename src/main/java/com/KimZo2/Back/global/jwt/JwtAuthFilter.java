@@ -1,7 +1,6 @@
 package com.KimZo2.Back.global.jwt;
 
 import com.KimZo2.Back.domain.guest.GuestSessions;
-import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import com.KimZo2.Back.global.exception.CustomException;
 import com.KimZo2.Back.global.exception.ErrorCode;
 import io.jsonwebtoken.ExpiredJwtException;
@@ -50,8 +49,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             } else if (request.getHeader("Authorization") == null && "GET".equals(request.getMethod())
                     && "/room".equals(request.getRequestURI())) {
-                guests.find(request).ifPresent(guest -> SecurityContextHolder.getContext().setAuthentication(
-                        new UsernamePasswordAuthenticationToken(RoomPrincipal.guest(guest), null, List.of())));
+                guests.findPrincipal(request).ifPresent(guest -> SecurityContextHolder.getContext().setAuthentication(
+                        new UsernamePasswordAuthenticationToken(guest, null, List.of())));
             }
         } catch (CustomException e) {
             request.setAttribute("exception", e.getErrorCode());
