@@ -21,12 +21,14 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.socket.messaging.SessionDisconnectEvent;
 
+import java.time.Clock;
 import java.util.UUID;
 
 @Service
 @Slf4j
 @RequiredArgsConstructor
 public class ParticipationService {
+    private final Clock clock;
     private final PasswordEncoder passwords;
     private final RoomRepository rooms;
     private final JoinRepository joins;
@@ -43,7 +45,7 @@ public class ParticipationService {
             if (user.expired() || !allowed(roomId, user, password)) {
                 result = new JoinResult(JoinStatus.CLOSED_OR_NOT_FOUND, 0);
             } else {
-                result = joins.join(roomId, user, sessionId, System.currentTimeMillis());
+                result = joins.join(roomId, user, sessionId, clock.millis());
             }
         } catch (DataAccessException e) {
             log.warn("Room lookup failed for {}", roomId, e);
@@ -99,7 +101,7 @@ public class ParticipationService {
 
     private void release(Binding binding, String sessionId, boolean explicit) {
         UUID roomId = binding.roomId();
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         JoinResult change = explicit ? joins.leave(roomId, binding.user(), sessionId, now)
                 : joins.disconnect(roomId, binding.user(), sessionId, now);
         logic.broadcast(roomId, change, explicit ? "SELF_LOGOUT" : "SESSION_EXPIRED");

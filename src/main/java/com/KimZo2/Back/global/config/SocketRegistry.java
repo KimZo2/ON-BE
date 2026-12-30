@@ -1,6 +1,9 @@
 package com.KimZo2.Back.global.config;
 
+import com.KimZo2.Back.domain.guest.GuestSessions;
+import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.*;
@@ -8,7 +11,6 @@ import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
 import org.springframework.web.socket.handler.WebSocketHandlerDecoratorFactory;
 
 import java.io.IOException;
-import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -16,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Slf4j
 public class SocketRegistry implements WebSocketHandlerDecoratorFactory {
     private final Map<String, WebSocketSession> sockets = new ConcurrentHashMap<>();
-    private final Map<String, Instant> expiry = new ConcurrentHashMap<>();
+    private final Map<String, RoomPrincipal> authenticated = new ConcurrentHashMap<>();
 
     @Override
     public WebSocketHandler decorate(WebSocketHandler handler) {
@@ -30,7 +32,7 @@ public class SocketRegistry implements WebSocketHandlerDecoratorFactory {
             @Override
             public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
                 sockets.remove(session.getId());
-                expiry.remove(session.getId());
+                authenticated.remove(session.getId());
                 super.afterConnectionClosed(session, status);
             }
         };
@@ -41,15 +43,25 @@ public class SocketRegistry implements WebSocketHandlerDecoratorFactory {
         return session != null && session.isOpen();
     }
 
-    public void authenticated(String sessionId, Instant expiresAt) {
-        expiry.put(sessionId, expiresAt);
+    public void authenticated(String sessionId, RoomPrincipal user) {
+        // Serialize with afterConnectionClosed's remove, even if CONNECT finished after transport close.
+        authenticated.compute(sessionId, (id, previous) -> isOpen(id) ? user : null);
+    }
+
+    @TransactionalEventListener
+    public void renewed(GuestSessions.Renewed event) {
+        authenticated.values().forEach(user -> user.renewed(event.sessionId(), event.expiresAt()));
     }
 
     @Scheduled(fixedDelay = 1000)
     public void expireSessions() {
-        Instant now = Instant.now();
-        expiry.forEach((id, end) -> {
-            if (!end.isAfter(now)) close(id, "Session expired");
+        authenticated.forEach((id, user) -> {
+            try {
+                if (!user.expired()) return;
+            } catch (RuntimeException failure) {
+                log.warn("Could not verify expired socket, closing it", failure);
+            }
+            close(id, "Session expired");
         });
     }
 
@@ -58,7 +70,7 @@ public class SocketRegistry implements WebSocketHandlerDecoratorFactory {
         if (socket == null || !socket.isOpen()) return;
         try {
             socket.close(CloseStatus.POLICY_VIOLATION.withReason(reason));
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             log.warn("Socket close failed", e);
         }
     }

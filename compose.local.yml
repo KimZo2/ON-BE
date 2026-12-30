@@ -7,7 +7,7 @@ services:
       POSTGRES_DB: on_local
       POSTGRES_PASSWORD: ${ON_LOCAL_DB_PASSWORD:?Run bash dev/local.sh up first}
     ports:
-      - "127.0.0.1:15432:5432"
+      - "127.0.0.1:${ON_LOCAL_PG_PORT:-15432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -19,7 +19,7 @@ services:
     image: redis:7.2-alpine
     command: ["redis-server", "--notify-keyspace-events", "Ex"]
     ports:
-      - "127.0.0.1:16379:6379"
+      - "127.0.0.1:${ON_LOCAL_REDIS_PORT:-16379}:6379"
     volumes:
       - redisdata:/data
     healthcheck:

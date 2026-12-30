@@ -77,7 +77,7 @@ class LocalGuestRoomTest extends LocalRoomFixture {
         mvc.perform(get("/member/me").cookie(guest.cookie())).andExpect(status().isUnauthorized());
         mvc.perform(get("/room").cookie(guest.cookie()).header("Authorization", "Bearer invalid"))
                 .andExpect(status().isUnauthorized());
-        db.update("update guest_sessions set expires_at = now() - interval '1 minute' where id = ?", guest.id());
+        db.update("update guest_sessions set expires_at = now() - interval '1 minute' where player_id = ?", guest.id());
         mvc.perform(get("/room").cookie(guest.cookie())).andExpect(status().isUnauthorized());
         assertThat(issue(guest.cookie()).id()).isNotEqualTo(guest.id());
     }
@@ -201,7 +201,7 @@ class LocalGuestRoomTest extends LocalRoomFixture {
     @Test
     void expiredGuestSocketClosesAndAFreshGuestCanEnter() throws Exception {
         Guest old = issue();
-        db.update("update guest_sessions set expires_at = now() + interval '2 seconds' where id = ?", old.id());
+        db.update("update guest_sessions set expires_at = now() + interval '2 seconds' where player_id = ?", old.id());
         var socket = connect(old, null);
         var queue = listen(socket, "/user/queue/join");
         UUID room = study.ids().getFirst();

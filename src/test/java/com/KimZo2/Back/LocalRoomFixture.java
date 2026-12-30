@@ -1,7 +1,6 @@
 package com.KimZo2.Back;
 
 import com.KimZo2.Back.domain.guest.GuestRoom;
-import com.KimZo2.Back.domain.guest.GuestSessionRepository;
 import com.KimZo2.Back.domain.member.repository.MemberRepository;
 import com.KimZo2.Back.domain.room.repository.RoomRepository;
 import com.KimZo2.Back.domain.room.repository.RoomStoreRepositoryImpl;
@@ -49,7 +48,6 @@ abstract class LocalRoomFixture {
     @LocalServerPort int port;
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
-    @Autowired GuestSessionRepository guests;
     @Autowired GuestRoom study;
     @Autowired MemberRepository members;
     @Autowired RoomRepository rooms;
@@ -78,7 +76,8 @@ abstract class LocalRoomFixture {
                 joins.join(roomId, user, "fixture-cleanup", now);
                 joins.leave(roomId, user, "fixture-cleanup", now);
             }
-            guests.deleteById(id);
+            db.update("delete from guest_sessions where player_id = ?", id);
+            db.update("delete from players where id = ? and member_id is null", id);
         }
         if (client != null) client.stop();
         for (UUID id : roomIds) {

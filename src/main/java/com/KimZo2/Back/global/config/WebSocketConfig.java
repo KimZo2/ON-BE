@@ -1,7 +1,6 @@
 package com.KimZo2.Back.global.config;
 
 import com.KimZo2.Back.domain.guest.GuestSessions;
-import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.server.ServerHttpRequest;
@@ -38,8 +37,8 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                     public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                                    WebSocketHandler handler, Map<String, Object> attributes) {
                         if (request instanceof ServletServerHttpRequest servlet) {
-                            guests.find(servlet.getServletRequest()).ifPresent(session ->
-                                    attributes.put(AuthChannelInterceptor.GUEST, RoomPrincipal.guest(session)));
+                            guests.findPrincipal(servlet.getServletRequest()).ifPresent(principal ->
+                                    attributes.put(AuthChannelInterceptor.GUEST, principal));
                         }
                         return true;
                     }

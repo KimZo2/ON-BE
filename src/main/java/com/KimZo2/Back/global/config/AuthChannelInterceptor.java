@@ -1,6 +1,6 @@
 package com.KimZo2.Back.global.config;
 
-import com.KimZo2.Back.domain.member.repository.MemberRepository;
+import com.KimZo2.Back.domain.member.repository.MemberPlayerRepository;
 import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import io.jsonwebtoken.JwtException;
 import com.KimZo2.Back.global.jwt.JwtUtil;
@@ -21,7 +21,7 @@ public class AuthChannelInterceptor implements ChannelInterceptor {
     static final String GUEST = RoomPrincipal.class.getName();
     private final SocketRegistry sockets;
     private final JwtUtil jwt;
-    private final MemberRepository members;
+    private final MemberPlayerRepository members;
 
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
@@ -35,7 +35,7 @@ public class AuthChannelInterceptor implements ChannelInterceptor {
                 return null;
             }
             accessor.setUser(user);
-            sockets.authenticated(accessor.getSessionId(), user.expiresAt());
+            sockets.authenticated(accessor.getSessionId(), user);
         }
         if ((command == StompCommand.SUBSCRIBE || command == StompCommand.SEND)
                 && (!(accessor.getUser() instanceof RoomPrincipal user) || user.expired())) {
@@ -60,7 +60,7 @@ public class AuthChannelInterceptor implements ChannelInterceptor {
                     || !"access".equals(claims.get("typ"))) return null;
             UUID id = UUID.fromString(claims.getSubject());
             var expires = claims.getExpiration().toInstant();
-            return members.findById(id).map(member -> RoomPrincipal.member(member, expires)).orElse(null);
+            return members.principal(id, expires).orElse(null);
         } catch (JwtException | IllegalArgumentException e) {
             return null;
         }
