@@ -1,6 +1,7 @@
 package com.KimZo2.Back.domain.roomschedule;
 
 import com.KimZo2.Back.domain.guest.GuestRoom;
+import com.KimZo2.Back.domain.study.StudyService;
 import com.KimZo2.Back.domain.roomlogic.service.LogicService;
 import com.KimZo2.Back.domain.roomparticipation.repository.JoinRepository;
 import com.KimZo2.Back.domain.roomparticipation.repository.RoomCleanUpRepository;
@@ -21,6 +22,7 @@ public class ScheduleService {
 
     private final RoomFunctionRepository roomFunctionRepository;
     private final GuestRoom schools;
+    private final StudyService studies;
     private final JoinRepository joins;
     private final LogicService logic;
     private final RoomCleanUpRepository roomCleanUpRepository;
@@ -33,7 +35,11 @@ public class ScheduleService {
         for (String id : ids) {
             try {
                 UUID roomId = UUID.fromString(id);
-                logic.broadcast(roomId, joins.sweep(roomId, System.currentTimeMillis()), "SESSION_EXPIRED");
+                synchronized (studies) {
+                    var result = joins.sweep(roomId, System.currentTimeMillis());
+                    studies.departed(result, false);
+                    logic.broadcast(roomId, result, "SESSION_EXPIRED");
+                }
             } catch (RuntimeException e) {
                 log.warn("Could not expire participants in room {}", id, e);
             }

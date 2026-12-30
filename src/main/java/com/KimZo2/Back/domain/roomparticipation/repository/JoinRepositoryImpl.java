@@ -24,32 +24,33 @@ class JoinRepositoryImpl implements JoinRepository {
     @Value("${app.room.session.userroom-ttl-seconds:360}") private int roomTtl;
 
     @Override
-    public JoinResult join(UUID roomId, RoomPrincipal user, String sessionId, long now) {
-        return apply("JOIN", roomId, user, sessionId, now);
+    public JoinResult join(UUID roomId, RoomPrincipal user, String sessionId, long now, UUID previousHint) {
+        return apply("JOIN", roomId, user, sessionId, now, previousHint);
     }
 
     @Override
     public JoinResult disconnect(UUID roomId, RoomPrincipal user, String sessionId, long now) {
-        return apply("DISCONNECT", roomId, user, sessionId, now);
+        return apply("DISCONNECT", roomId, user, sessionId, now, null);
     }
 
     @Override
     public JoinResult leave(UUID roomId, RoomPrincipal user, String sessionId, long now) {
-        return apply("LEAVE", roomId, user, sessionId, now);
+        return apply("LEAVE", roomId, user, sessionId, now, null);
     }
 
     @Override
     public JoinResult sweep(UUID roomId, long now) {
-        return apply("SWEEP", roomId, null, "", now);
+        return apply("SWEEP", roomId, null, "", now, null);
     }
 
-    private JoinResult apply(String operation, UUID roomId, RoomPrincipal user, String sessionId, long now) {
+    private JoinResult apply(String operation, UUID roomId, RoomPrincipal user, String sessionId, long now, UUID previousHint) {
         String response = redis.execute(membershipLua, List.of(KeyFactory.roomMeta(roomId)),
                 operation, roomId.toString(), user == null ? "" : user.getName(), sessionId,
                 Long.toString(now), Integer.toString(liveTtl),
                 user == null ? "" : Long.toString(user.expiresAt().toEpochMilli()),
                 Boolean.toString(user != null && user.guest()), user == null ? "" : user.nickname(),
-                Integer.toString(roomTtl), user == null ? "" : Integer.toString(user.avatar()));
+                Integer.toString(roomTtl), user == null ? "" : Integer.toString(user.avatar()),
+                previousHint == null ? "" : previousHint.toString());
         try {
             return mapper.readValue(response, JoinResult.class);
         } catch (JsonProcessingException e) {

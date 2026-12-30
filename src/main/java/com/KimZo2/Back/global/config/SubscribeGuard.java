@@ -24,9 +24,9 @@ public class SubscribeGuard implements ChannelInterceptor {
     private final SocketRegistry sockets;
     private static final Pattern ROOM = Pattern.compile(
             "^/(app|topic)/room/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})/([a-z-]+)$");
-    private static final Set<String> TOPICS = Set.of("msg", "leave", "expiration", "notification", "pos", "pos-snapshot", "chat");
-    private static final Set<String> GUEST_ACTIONS = Set.of("msg", "leave", "expiration", "notification", "ping", "pos", "sync", "move");
-    private static final Set<String> COMMANDS = Set.of("leave", "ping", "move", "sync", "chat");
+    private static final Set<String> TOPICS = Set.of("msg", "leave", "expiration", "notification", "pos", "pos-snapshot", "chat", "study");
+    private static final Set<String> GUEST_ACTIONS = Set.of("msg", "leave", "expiration", "notification", "ping", "pos", "sync", "move", "study");
+    private static final Set<String> COMMANDS = Set.of("leave", "ping", "move", "sync", "chat", "study");
 
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
@@ -41,12 +41,16 @@ public class SubscribeGuard implements ChannelInterceptor {
             return connections.joined(frame.getSessionId()) ? message : null;
         }
 
+        if (subscribe && dest.equals("/user/queue/study")) {
+            return user.guest() && connections.joined(frame.getSessionId()) ? message : null;
+        }
         var match = ROOM.matcher(dest);
         if (!match.matches() || !match.group(1).equals(subscribe ? "topic" : "app")) return null;
         String action = match.group(3);
         if (!subscribe && action.equals("join")) return message;
         if (!(subscribe ? TOPICS : COMMANDS).contains(action)) return null;
         if (user.guest() && !GUEST_ACTIONS.contains(action)) return null;
+        if (action.equals("study") && !user.guest()) return null;
         String session = frame.getSessionId();
         UUID room = UUID.fromString(match.group(2));
         if (!connections.authorized(session, room)) {

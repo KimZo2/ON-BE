@@ -1,6 +1,8 @@
 package com.KimZo2.Back.domain.roomlogic.controller;
 
 import com.KimZo2.Back.domain.roomlogic.dto.MoveCommand;
+import com.KimZo2.Back.domain.roomlogic.dto.LogicCode;
+import com.KimZo2.Back.domain.study.StudyService;
 import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import com.KimZo2.Back.domain.roomlogic.dto.PingRequest;
 import com.KimZo2.Back.domain.roomlogic.dto.Snapshot;
@@ -22,6 +24,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class LogicController {
     private final LogicService logicService;
+    private final StudyService studies;
 
     // 방 단위 Ping (Presence 유지)
     @MessageMapping("room/{roomId}/ping")
@@ -40,7 +43,13 @@ public class LogicController {
     public MoveAck userCoordinate(@DestinationVariable UUID roomId, RoomPrincipal principal,
                      @Header(name = "simpSessionId") String sessionId,
                      @Payload MoveCommand cmd) {
-        return logicService.updatePosition(roomId, principal, sessionId, cmd);
+        if (!principal.guest()) return logicService.updatePosition(roomId, principal, sessionId, cmd);
+        synchronized (studies) {
+            if (studies.seated(roomId, principal.id())) {
+                return new MoveAck(roomId, false, LogicCode.SEATED, 0, System.currentTimeMillis(), 0);
+            }
+            return logicService.updatePosition(roomId, principal, sessionId, cmd);
+        }
     }
 
     @MessageMapping("room/{roomId}/sync")

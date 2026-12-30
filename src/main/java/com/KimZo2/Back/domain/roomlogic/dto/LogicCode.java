@@ -9,5 +9,6 @@ public enum LogicCode {
     RATE_LIMIT,
     OUT_OF_BOUNDS,
     STALE,
+    SEATED,
     ERROR
 }

@@ -26,5 +26,6 @@ public class PlayerMigration implements ApplicationRunner {
     public void run(ApplicationArguments args) throws IOException {
         // Execute the entire PostgreSQL script, including its dollar-quoted blocks, as one unit.
         db.execute(new ClassPathResource("db/players.sql").getContentAsString(StandardCharsets.UTF_8));
+        db.execute(new ClassPathResource("db/study.sql").getContentAsString(StandardCharsets.UTF_8));
     }
 }
