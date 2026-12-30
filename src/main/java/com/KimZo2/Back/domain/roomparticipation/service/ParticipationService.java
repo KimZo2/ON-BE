@@ -1,6 +1,7 @@
 package com.KimZo2.Back.domain.roomparticipation.service;
 
 import com.KimZo2.Back.domain.guest.GuestRoom;
+import com.KimZo2.Back.domain.study.StudyService;
 import com.KimZo2.Back.domain.room.dto.JoinResult;
 import com.KimZo2.Back.domain.room.dto.JoinResult.JoinStatus;
 import com.KimZo2.Back.domain.room.repository.RoomRepository;
@@ -29,6 +30,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class ParticipationService {
     private final Clock clock;
+    private final StudyService studies;
     private final PasswordEncoder passwords;
     private final RoomRepository rooms;
     private final JoinRepository joins;
@@ -40,12 +42,18 @@ public class ParticipationService {
     private final SimpMessagingTemplate messages;
 
     public RoomEnterResponseDTO joinRoom(UUID roomId, RoomPrincipal user, String sessionId, String password) {
+        synchronized (studies) {
+            return join(roomId, user, sessionId, password);
+        }
+    }
+
+    private RoomEnterResponseDTO join(UUID roomId, RoomPrincipal user, String sessionId, String password) {
         JoinResult result;
         try {
             if (user.expired() || !allowed(roomId, user, password)) {
                 result = new JoinResult(JoinStatus.CLOSED_OR_NOT_FOUND, 0);
             } else {
-                result = joins.join(roomId, user, sessionId, clock.millis());
+                result = joins.join(roomId, user, sessionId, clock.millis(), studies.roomOf(user.id()));
             }
         } catch (DataAccessException e) {
             log.warn("Room lookup failed for {}", roomId, e);
@@ -56,6 +64,7 @@ public class ParticipationService {
                 user.nickname(), user.avatar(), result.count());
         if (result.status() == JoinStatus.OK || result.status() == JoinStatus.ALREADY) {
             connections.bind(sessionId, roomId, user);
+            if (user.guest()) studies.joined(roomId, user.id(), sessionId, result);
             String old = result.previousSession();
             if (old != null && !old.equals(sessionId) && connections.bound(old, result.previousRoom(), user.id())) {
                 sockets.close(old, "Room opened in another connection");
@@ -69,6 +78,8 @@ public class ParticipationService {
             } else {
                 messages.convertAndSend("/topic/room/" + roomId + "/msg", response);
             }
+        } else {
+            studies.departed(result, false);
         }
         // A failed JOIN may still have expired other participants while checking capacity.
         logic.broadcast(roomId, result, "SESSION_EXPIRED");
@@ -85,8 +96,10 @@ public class ParticipationService {
     }
 
     public void leaveRoom(UUID roomId, String sessionId) {
-        Binding binding = connections.remove(sessionId, roomId);
-        if (binding != null) release(binding, sessionId, true);
+        synchronized (studies) {
+            Binding binding = connections.remove(sessionId, roomId);
+            if (binding != null) release(binding, sessionId, true);
+        }
     }
 
     @EventListener
@@ -95,8 +108,10 @@ public class ParticipationService {
     }
 
     private void disconnect(String sessionId) {
-        Binding binding = connections.remove(sessionId);
-        if (binding != null) release(binding, sessionId, binding.leaving());
+        synchronized (studies) {
+            Binding binding = connections.remove(sessionId);
+            if (binding != null) release(binding, sessionId, binding.leaving());
+        }
     }
 
     private void release(Binding binding, String sessionId, boolean explicit) {
@@ -104,6 +119,7 @@ public class ParticipationService {
         long now = clock.millis();
         JoinResult change = explicit ? joins.leave(roomId, binding.user(), sessionId, now)
                 : joins.disconnect(roomId, binding.user(), sessionId, now);
+        if (binding.user().guest()) studies.disconnected(roomId, binding.user().id(), sessionId, change);
         logic.broadcast(roomId, change, explicit ? "SELF_LOGOUT" : "SESSION_EXPIRED");
     }
 }

@@ -80,7 +80,14 @@ end
 for _, user in ipairs(redis.call('ZRANGEBYSCORE', meta .. ':seen', '-inf', now - liveTtl * 1000)) do
     release(rid, user)
 end
-if op == 'SWEEP' then return cjson.encode(result) end
+if op == 'SWEEP' then
+    if school then
+        for _, user in ipairs(redis.call('SMEMBERS', members)) do
+            if redis.call('GET', currentRoom(user)) ~= rid then release(rid, user) end
+        end
+    end
+    return cjson.encode(result)
+end
 
 local guest = ARGV[8] == 'true'
 if school ~= guest or (guest and redis.call('HGET', meta, 'visibility') ~= '0') then return cjson.encode(result) end
@@ -92,7 +99,12 @@ if not already and count >= max then
     return cjson.encode(result)
 end
 
-local previous = redis.call('GET', currentRoom(uid)) or rid
+local previous = redis.call('GET', currentRoom(uid))
+local hint = ARGV[12]
+if not previous and hint ~= '' and redis.call('SISMEMBER', 'rooms:' .. hint .. ':members', uid) == 1 then
+    previous = hint
+end
+previous = previous or rid
 result.previousRoom = previous
 local old = redis.call('HGET', 'rooms:' .. previous .. ':sessions', uid)
 if old then
