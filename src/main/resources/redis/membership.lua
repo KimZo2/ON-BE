@@ -5,6 +5,10 @@ local now, liveTtl = tonumber(ARGV[5]), tonumber(ARGV[6])
 local result = {status='CLOSED_OR_NOT_FOUND', count=0}
 local function currentRoom(user) return 'users:' .. user .. ':rooms' end
 local function presence(room, user, owner) return 'presence:' .. room .. ':' .. user .. ':' .. owner end
+local function joinAttemptKey(user) return 'users:' .. user .. ':joinAttempt' end
+local function joinAbortedKey(attempt) return 'join:aborted:' .. attempt end
+local function joinUndoKey(attempt) return 'join:undo:' .. attempt end
+local attemptTtl = math.max(liveTtl or 120, tonumber(ARGV[10]) or 360)
 
 local function release(room, user)
     local key = 'rooms:' .. room
@@ -25,8 +29,91 @@ local function release(room, user)
     end
 end
 
+local attemptId = ARGV[15] or ''
+if op == 'JOIN' then
+    if attemptId ~= '' and redis.call('EXISTS', joinAbortedKey(attemptId)) == 1 then
+        result.status = 'ERROR'
+        return cjson.encode(result)
+    end
+    local deadline = tonumber(ARGV[14] or '0')
+    if deadline and deadline > 0 then
+        local t = redis.call('TIME')
+        local redisNow = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+        if redisNow > deadline then
+            result.status = 'ERROR'
+            return cjson.encode(result)
+        end
+    end
+end
+
+if op == 'ABORT' then
+    if attemptId == '' then
+        result.status = 'OK'
+        return cjson.encode(result)
+    end
+    redis.call('SET', joinAbortedKey(attemptId), '1', 'EX', attemptTtl)
+    if redis.call('GET', joinAttemptKey(uid)) ~= attemptId then
+        redis.call('DEL', joinUndoKey(attemptId))
+        result.status = 'OK'
+        return cjson.encode(result)
+    end
+    redis.call('DEL', joinAttemptKey(uid))
+    local undoRaw = redis.call('GET', joinUndoKey(attemptId))
+    redis.call('DEL', joinUndoKey(attemptId))
+    local undo = undoRaw and cjson.decode(undoRaw) or nil
+    local prevRoom = undo and undo.roomId or nil
+    local roomTtl = tonumber(ARGV[10]) or 360
+    if prevRoom ~= rid then
+        release(rid, uid)
+    else
+        local curSession = redis.call('HGET', meta .. ':sessions', uid)
+        if curSession then
+            redis.call('DEL', presence(rid, uid, curSession))
+        end
+    end
+    if undo and prevRoom then
+        local prevMeta = 'rooms:' .. prevRoom
+        if redis.call('HGET', prevMeta, 'active') == 'true' then
+            local prevMembers = prevMeta .. ':members'
+            local prevMax = tonumber(redis.call('HGET', prevMeta, 'roomMaximumPersonCnt') or '0')
+            local prevAlready = redis.call('SISMEMBER', prevMembers, uid) == 1
+            if prevMax > 0 and not prevAlready and redis.call('SCARD', prevMembers) >= prevMax then
+                result.status = 'FULL'
+                result.count = redis.call('SCARD', prevMembers)
+                return cjson.encode(result)
+            end
+            redis.call('SADD', prevMembers, uid)
+            if undo.session and undo.session ~= '' then
+                redis.call('HSET', prevMeta .. ':sessions', uid, undo.session)
+                redis.call('ZREM', prevMeta .. ':grace', uid)
+                redis.call('ZADD', prevMeta .. ':seen', now, uid)
+                redis.call('SET', presence(prevRoom, uid, undo.session), '1', 'EX', liveTtl)
+            elseif undo.grace then
+                redis.call('HDEL', prevMeta .. ':sessions', uid)
+                redis.call('ZREM', prevMeta .. ':seen', uid)
+                redis.call('ZADD', prevMeta .. ':grace', tonumber(undo.grace), uid)
+            end
+            if undo.nickname then
+                redis.call('HSET', prevMeta .. ':nicknames', uid, undo.nickname)
+            end
+            if undo.pos then
+                redis.call('HSET', prevMeta .. ':pos', uid, undo.pos)
+            end
+            redis.call('SET', currentRoom(uid), prevRoom, 'EX', roomTtl)
+            redis.call('HSET', prevMeta, 'roomCurrentPersonCnt', redis.call('SCARD', prevMembers))
+            redis.call('ZADD', 'rooms:hot', now, prevRoom)
+            result.previousRoom = prevRoom
+        elseif prevRoom == rid then
+            release(rid, uid)
+        end
+    end
+    result.status = 'OK'
+    return cjson.encode(result)
+end
+
 if op == 'LEAVE' or op == 'DISCONNECT' then
     if redis.call('HGET', meta .. ':sessions', uid) ~= sid then return cjson.encode(result) end
+    redis.call('DEL', joinAttemptKey(uid))
     if op == 'LEAVE' or tonumber(ARGV[7]) <= now or not ownsSession(meta, rid, uid, sid) then
         release(rid, uid)
     else
@@ -52,16 +139,16 @@ if redis.call('HGET', meta, 'active') ~= 'true' then return cjson.encode(result)
 local members = meta .. ':members'
 local size = redis.call('SCARD', members)
 local active = redis.call('HLEN', meta .. ':sessions')
-local school = redis.call('HGET', meta, 'ttlSec') == '0'
+local guestRoom = isGuestRoomMeta(meta)
 if size ~= active + redis.call('ZCARD', meta .. ':grace')
     or active ~= redis.call('ZCARD', meta .. ':seen')
     or size ~= tonumber(redis.call('HGET', meta, 'roomCurrentPersonCnt'))
-    or (school and size ~= redis.call('HLEN', meta .. ':pos')) then
+    or (guestRoom and size ~= redis.call('HLEN', meta .. ':pos')) then
     for _, user in ipairs(redis.call('SMEMBERS', members)) do
         local live = redis.call('HEXISTS', meta .. ':sessions', user) == 1
             and redis.call('ZSCORE', meta .. ':seen', user)
         if (not live and not redis.call('ZSCORE', meta .. ':grace', user))
-            or (school and redis.call('HEXISTS', meta .. ':pos', user) == 0) then
+            or (guestRoom and redis.call('HEXISTS', meta .. ':pos', user) == 0) then
             release(rid, user)
         end
     end
@@ -81,7 +168,7 @@ for _, user in ipairs(redis.call('ZRANGEBYSCORE', meta .. ':seen', '-inf', now -
     release(rid, user)
 end
 if op == 'SWEEP' then
-    if school then
+    if guestRoom then
         for _, user in ipairs(redis.call('SMEMBERS', members)) do
             if redis.call('GET', currentRoom(user)) ~= rid then release(rid, user) end
         end
@@ -90,8 +177,13 @@ if op == 'SWEEP' then
 end
 
 local guest = ARGV[8] == 'true'
-if school ~= guest or (guest and redis.call('HGET', meta, 'visibility') ~= '0') then return cjson.encode(result) end
+if guestRoom ~= guest then return cjson.encode(result) end
 local already = redis.call('SISMEMBER', members, uid) == 1
+local returningOnly = ARGV[13] == 'true'
+if returningOnly and (not already or redis.call('GET', currentRoom(uid)) ~= rid) then
+    result.status, result.count = 'INVALID_INVITE', redis.call('SCARD', members)
+    return cjson.encode(result)
+end
 local count = redis.call('SCARD', members)
 local max = tonumber(redis.call('HGET', meta, 'roomMaximumPersonCnt') or '0')
 if not already and count >= max then
@@ -106,6 +198,23 @@ if not previous and hint ~= '' and redis.call('SISMEMBER', 'rooms:' .. hint .. '
 end
 previous = previous or rid
 result.previousRoom = previous
+if attemptId ~= '' then
+    local prevMeta = 'rooms:' .. previous
+    if redis.call('SISMEMBER', prevMeta .. ':members', uid) == 1 then
+        local prevSession = redis.call('HGET', prevMeta .. ':sessions', uid)
+        local prevGrace = redis.call('ZSCORE', prevMeta .. ':grace', uid)
+        local prevNickname = redis.call('HGET', prevMeta .. ':nicknames', uid)
+        local prevPos = redis.call('HGET', prevMeta .. ':pos', uid)
+        local undo = {
+            roomId = previous,
+            session = prevSession or nil,
+            grace = prevGrace or nil,
+            nickname = prevNickname or nil,
+            pos = prevPos or nil
+        }
+        redis.call('SET', joinUndoKey(attemptId), cjson.encode(undo), 'EX', attemptTtl)
+    end
+end
 local old = redis.call('HGET', 'rooms:' .. previous .. ':sessions', uid)
 if old then
     result.previousSession = old
@@ -121,12 +230,22 @@ redis.call('ZADD', meta .. ':seen', now, uid)
 redis.call('SET', presence(rid, uid, sid), '1', 'EX', liveTtl)
 redis.call('SET', currentRoom(uid), rid, 'EX', ARGV[10])
 redis.call('ZADD', 'rooms:hot', now, rid)
+if attemptId ~= '' then
+    redis.call('SET', joinAttemptKey(uid), attemptId, 'EX', attemptTtl)
+else
+    redis.call('DEL', joinAttemptKey(uid))
+end
 result.status = already and 'ALREADY' or 'OK'
 result.count = redis.call('SCARD', members)
 redis.call('HSET', meta, 'roomCurrentPersonCnt', result.count)
 
 local pos = already and readPosition(meta, uid)
-if not pos and guest then pos = {userId=uid, x=2200, y=536, direction='down', seq=0} end
+if not pos and guest then
+    local sx = tonumber(redis.call('HGET', meta, 'spawnX')) or 2200
+    local sy = tonumber(redis.call('HGET', meta, 'spawnY')) or 536
+    local sdir = redis.call('HGET', meta, 'spawnDir') or 'down'
+    pos = {userId=uid, x=sx, y=sy, direction=sdir, seq=0}
+end
 if pos then
     pos.nickname, pos.avatar = ARGV[9], tonumber(ARGV[11])
     if old ~= sid then

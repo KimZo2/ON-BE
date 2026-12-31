@@ -3,6 +3,8 @@ package com.KimZo2.Back.global.config;
 import com.KimZo2.Back.domain.roomparticipation.RoomConnections;
 import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
@@ -18,6 +20,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 @Component
+@Slf4j
 @RequiredArgsConstructor
 public class SubscribeGuard implements ChannelInterceptor {
     private final RoomConnections connections;
@@ -38,11 +41,21 @@ public class SubscribeGuard implements ChannelInterceptor {
         if (dest == null || !(frame.getUser() instanceof RoomPrincipal user)) return null;
         if (subscribe && dest.equals("/user/queue/join")) return message;
         if (subscribe && (dest.equals("/user/queue/pos-snapshot") || dest.equals("/user/queue/move-ack"))) {
-            return connections.joined(frame.getSessionId()) ? message : null;
+            try {
+                return connections.joined(frame.getSessionId()) ? message : null;
+            } catch (DataAccessException e) {
+                log.warn("Redis unavailable during queue subscribe authorization", e);
+                return null;
+            }
         }
 
         if (subscribe && dest.equals("/user/queue/study")) {
-            return user.guest() && connections.joined(frame.getSessionId()) ? message : null;
+            try {
+                return user.guest() && connections.joined(frame.getSessionId()) ? message : null;
+            } catch (DataAccessException e) {
+                log.warn("Redis unavailable during study queue subscribe authorization", e);
+                return null;
+            }
         }
         var match = ROOM.matcher(dest);
         if (!match.matches() || !match.group(1).equals(subscribe ? "topic" : "app")) return null;
@@ -53,7 +66,14 @@ public class SubscribeGuard implements ChannelInterceptor {
         if (action.equals("study") && !user.guest()) return null;
         String session = frame.getSessionId();
         UUID room = UUID.fromString(match.group(2));
-        if (!connections.authorized(session, room)) {
+        boolean authorized;
+        try {
+            authorized = connections.authorized(session, room);
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable during room authorization for {}", room, e);
+            return null;
+        }
+        if (!authorized) {
             if (connections.bound(session, room, user.id())) sockets.close(session, "Room session lost");
             return null;
         }
@@ -71,8 +91,14 @@ public class SubscribeGuard implements ChannelInterceptor {
                 String dest = SimpMessageHeaderAccessor.getDestination(headers);
                 if (dest == null || !dest.startsWith("/topic/")) return message;
                 var match = ROOM.matcher(dest);
-                return match.matches() && connections.authorized(SimpMessageHeaderAccessor.getSessionId(headers),
-                        UUID.fromString(match.group(2)), match.group(3).equals("expiration")) ? message : null;
+                if (!match.matches()) return null;
+                try {
+                    return connections.authorized(SimpMessageHeaderAccessor.getSessionId(headers),
+                            UUID.fromString(match.group(2)), match.group(3).equals("expiration")) ? message : null;
+                } catch (DataAccessException e) {
+                    log.warn("Redis unavailable during outbound authorization for {}", dest, e);
+                    return null;
+                }
             }
         };
     }

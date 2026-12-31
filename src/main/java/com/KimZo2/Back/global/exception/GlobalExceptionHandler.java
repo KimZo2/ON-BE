@@ -5,6 +5,7 @@ import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -56,6 +57,16 @@ public class GlobalExceptionHandler {
         ErrorCode errorCode = ErrorCode.INVALID_PAGE_SIZE;
         return new ResponseEntity<>(
                 ApiResponse.onFailure(errorCode.getCode(), errorMessage),
+                errorCode.getStatus()
+        );
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    protected ResponseEntity<ApiResponse<Void>> handleHttpMessageNotReadableException(HttpMessageNotReadableException e) {
+        log.warn("HttpMessageNotReadableException: malformed request body");
+        ErrorCode errorCode = ErrorCode.INVALID_INPUT_VALUE;
+        return new ResponseEntity<>(
+                ApiResponse.onFailure(errorCode.getCode(), errorCode.getMessage()),
                 errorCode.getStatus()
         );
     }

@@ -47,8 +47,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 // 인증 정보 SecurityContext에 저장
                 Authentication authentication = jwtUtil.getAuthenticationFromAccessToken(token);
                 SecurityContextHolder.getContext().setAuthentication(authentication);
-            } else if (request.getHeader("Authorization") == null && "GET".equals(request.getMethod())
-                    && "/room".equals(request.getRequestURI())) {
+            } else if (request.getHeader("Authorization") == null && allowsGuestCookie(request)) {
                 guests.findPrincipal(request).ifPresent(guest -> SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(guest, null, List.of())));
             }
@@ -65,5 +64,13 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private static boolean allowsGuestCookie(HttpServletRequest request) {
+        String method = request.getMethod();
+        String uri = request.getRequestURI();
+        if ("GET".equals(method) && "/room".equals(uri)) return true;
+        if ("/guest/rooms/invite/preview".equals(uri)) return false;
+        return uri != null && (uri.equals("/guest/rooms") || uri.startsWith("/guest/rooms/"));
     }
 }

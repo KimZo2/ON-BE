@@ -7,8 +7,8 @@ import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
 import com.KimZo2.Back.domain.study.StudyProtocol.*;
 import com.KimZo2.Back.domain.study.StudyRoom.Participant;
 import com.KimZo2.Back.global.util.KeyFactory;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -21,7 +21,6 @@ import java.time.Clock;
 import java.util.*;
 
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class StudyService {
     private final Clock clock;
@@ -30,6 +29,24 @@ public class StudyService {
     private final PositionRepository positions;
     private final StringRedisTemplate redis;
     private final SimpMessagingTemplate messages;
+    private final RoomLayouts layouts;
+
+    @Autowired
+    public StudyService(Clock clock, StudyStore store, RoomConnections connections, PositionRepository positions,
+                        StringRedisTemplate redis, SimpMessagingTemplate messages, RoomLayouts layouts) {
+        this.clock = clock;
+        this.store = store;
+        this.connections = connections;
+        this.positions = positions;
+        this.redis = redis;
+        this.messages = messages;
+        this.layouts = layouts;
+    }
+
+    StudyService(Clock clock, StudyStore store, RoomConnections connections, PositionRepository positions,
+                 StringRedisTemplate redis, SimpMessagingTemplate messages) {
+        this(clock, store, connections, positions, redis, messages, new RoomLayouts(Map.of()));
+    }
 
     // The simple broker has one application owner. Membership, move and study commands
     // share this monitor so a concurrent switch or move cannot invalidate a seat claim.
@@ -59,14 +76,14 @@ public class StudyService {
         if (!user.guest() || !connections.authorized(session, room)) return null;
         long now = clock.millis();
         retireOtherRoom(room, user.id(), now);
-        var active = rooms.computeIfAbsent(room, ignored -> new StudyRoom());
+        var active = rooms.computeIfAbsent(room, ignored -> new StudyRoom(resolveLayout(room)));
         var player = active.participants.computeIfAbsent(user.id(),
                 ignored -> restore(user.id(), session, now));
         if (!session.equals(player.session)) return null;
 
         publishExpirations(room, active, now);
         UUID request = requestId(cmd.requestId());
-        if (request == null || !valid(cmd)) {
+        if (request == null || !valid(cmd, active.layout.capacity())) {
             return reply(room, active, user.id(), request == null ? null : cmd.requestId(), "INVALID", now);
         }
         if ("SYNC".equals(cmd.action())) return reply(room, active, user.id(), cmd.requestId(), "OK", now);
@@ -108,7 +125,7 @@ public class StudyService {
                 var snapshot = positions.snapshot(room, user, p.session);
                 if (snapshot == null) return "INVALID";
                 boolean near = snapshot.stream().anyMatch(pos -> user.equals(pos.userId())
-                        && !pos.jumping() && SchoolDesks.near(seat, pos.x(), pos.y()));
+                        && !pos.jumping() && active.layout.near(seat, pos.x(), pos.y()));
                 if (!near) return "TOO_FAR";
                 p.startFocus(user, seat, now, store);
             }
@@ -231,6 +248,7 @@ public class StudyService {
 
     @Scheduled(fixedDelay = 1000)
     public void tick() {
+        connections.flushAllPendingAborts();
         List<UUID> ids;
         synchronized (this) {
             ids = List.copyOf(rooms.keySet());
@@ -249,6 +267,9 @@ public class StudyService {
     }
 
     private void reconcile(UUID room, StudyRoom active, long now) {
+        for (var user : List.copyOf(active.participants.keySet())) {
+            connections.flushPendingAbort(user);
+        }
         List<?> entries = redis.execute(MEMBERSHIP, List.of(KeyFactory.roomMeta(room)), room.toString());
         if (entries == null) return;
         var sessions = new HashMap<String, String>();
@@ -307,12 +328,18 @@ public class StudyService {
         return new Reply(room, req, code, active.version, now, active.participants.get(user).me(user, now), active.seats(now));
     }
 
-    private static boolean valid(Command cmd) {
+    private RoomLayout resolveLayout(UUID room) {
+        var hashOps = redis.opsForHash();
+        Object raw = hashOps == null ? null : hashOps.get(KeyFactory.roomMeta(room), "layoutId");
+        return layouts.find(raw == null ? null : raw.toString()).orElseGet(layouts::schoolPublic);
+    }
+
+    private static boolean valid(Command cmd, int capacity) {
         if (cmd.action() == null || cmd.action().length() > 8) return false;
         boolean noSettings = cmd.goal() == null && cmd.showTime() == null && cmd.showGoal() == null
                 && cmd.settingsVersion() == null;
         return switch (cmd.action()) {
-            case "SIT" -> noSettings && cmd.seatId() != null && cmd.seatId() >= 1 && cmd.seatId() <= StudyRoom.CAPACITY;
+            case "SIT" -> noSettings && cmd.seatId() != null && cmd.seatId() >= 1 && cmd.seatId() <= capacity;
             case "SETTINGS" -> cmd.seatId() == null && cmd.goal() != null && cmd.goal().length() <= 80
                     && cmd.showTime() != null && cmd.showGoal() != null && cmd.settingsVersion() != null;
             case "SYNC", "PAUSE", "RESUME", "STAND", "KEEP", "RELEASE" -> noSettings && cmd.seatId() == null;

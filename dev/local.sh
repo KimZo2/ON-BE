@@ -13,6 +13,7 @@ case "${1:-}" in
           echo "ON_LOCAL_ACCESS_KEY=$(openssl rand -base64 48)"
           echo "ON_LOCAL_REFRESH_KEY=$(openssl rand -base64 48)"
           echo "ON_LOCAL_OAUTH_SECRET=$(openssl rand -hex 24)"
+          echo "ON_LOCAL_FRIEND_INVITE_KEY=$(openssl rand -base64 32)"
         } > local.env
       )
     fi

@@ -4,6 +4,7 @@ import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.time.Instant;
 import java.util.UUID;
 
 @Getter
@@ -16,4 +17,13 @@ public class RoomEnterResponseDTO {
     private String nickName;
     private int avatar;
     private int count;
+    private String name;
+    private String roomKind;
+    private String layoutId;
+    private Integer maxParticipants;
+    private Instant meetingEndsAt;
+
+    public RoomEnterResponseDTO(UUID roomId, String message, String userId, String nickName, int avatar, int count) {
+        this(roomId, message, userId, nickName, avatar, count, null, null, null, null, null);
+    }
 }
