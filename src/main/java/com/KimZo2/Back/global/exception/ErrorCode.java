@@ -56,6 +56,8 @@ public enum ErrorCode {
     ROOM_CREATION_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "ROOM_003", "방 생성에 실패했습니다. (저장 오류)"),
     ROOM_LIST_FETCH_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "ROOM_004", "방 목록을 불러오는 중 오류가 발생했습니다."),
     ROOM_NOT_FOUND(HttpStatus.NOT_FOUND, "ROOM_005", "존재하지 않는 방입니다."),
+    IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "ROOM_006", "동일한 요청 키로 다른 방 설정이 요청되었습니다."),
+    INVITE_INVALID(HttpStatus.NOT_FOUND, "INVITE_INVALID", "유효하지 않은 초대입니다."),
 
     // participation / websocket exception
     ROOM_NOT_FOUND_OR_EXPIRED(HttpStatus.NOT_FOUND, "JOIN_001", "방을 찾을 수 없거나 이미 만료된 방입니다."),

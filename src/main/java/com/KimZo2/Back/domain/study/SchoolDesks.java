@@ -1,6 +1,17 @@
 package com.KimZo2.Back.domain.study;
 
-final class SchoolDesks {
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public final class SchoolDesks {
+    public static final String LAYOUT_ID = "school-public-v1";
+    public static final double WIDTH = 3120;
+    public static final double HEIGHT = 992;
+    public static final double SPAWN_X = 2200;
+    public static final double SPAWN_Y = 536;
+    public static final String SPAWN_DIRECTION = "down";
+    public static final double ACCESS_RADIUS = 80;
+
     // ON-FE services/school/plan.js desks, in wire seat-ID order.
     private static final double[][] FEET = {
             {1843.52, 284}, {1944, 284}, {2044.48, 284}, {1843.52, 502}, {1944, 502},
@@ -13,10 +24,25 @@ final class SchoolDesks {
             {2556.48, 777}, {2799, 684}, {2945, 684}, {2799, 806}, {2945, 806}
     };
 
+    private static final RoomLayout LAYOUT = buildLayout();
+
     private SchoolDesks() {}
 
+    private static RoomLayout buildLayout() {
+        Map<Integer, RoomLayout.SeatPoint> seats = new LinkedHashMap<>();
+        for (int i = 0; i < FEET.length; i++) {
+            int seatId = i + 1;
+            seats.put(seatId, new RoomLayout.SeatPoint(seatId, FEET[i][0], FEET[i][1], FEET[i][0], FEET[i][1]));
+        }
+        return new RoomLayout(LAYOUT_ID, FEET.length, WIDTH, HEIGHT, SPAWN_X, SPAWN_Y,
+                SPAWN_DIRECTION, ACCESS_RADIUS, true, seats);
+    }
+
+    public static RoomLayout layout() {
+        return LAYOUT;
+    }
+
     static boolean near(int seat, double x, double y) {
-        var feet = FEET[seat - 1];
-        return Math.hypot(x - feet[0], y - feet[1]) <= 80;
+        return LAYOUT.near(seat, x, y);
     }
 }

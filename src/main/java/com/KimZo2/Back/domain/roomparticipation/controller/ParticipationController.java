@@ -20,7 +20,9 @@ public class ParticipationController {
     @SendToUser(value = "/queue/join", broadcast = false)
     public RoomEnterResponseDTO joinRoom(@DestinationVariable UUID roomId, @Payload(required = false) RoomEnterDTO dto,
                                          RoomPrincipal user, @Header("simpSessionId") String sessionId) {
-        return participation.joinRoom(roomId, user, sessionId, dto == null ? null : dto.getPassword());
+        return participation.joinRoom(roomId, user, sessionId,
+                dto == null ? null : dto.getPassword(),
+                dto == null ? null : dto.getInviteToken());
     }
 
     @MessageMapping("/room/{roomId}/leave")

@@ -15,8 +15,17 @@ final class StudyRoom {
     private static final long REST_MS = 1_800_000;
     private static final long CONFIRM_MS = 180_000;
 
+    final RoomLayout layout;
     final Map<UUID, Participant> participants = new LinkedHashMap<>();
     long version;
+
+    StudyRoom() {
+        this(SchoolDesks.layout());
+    }
+
+    StudyRoom(RoomLayout layout) {
+        this.layout = layout;
+    }
 
     static LocalDate day(long now) {
         return Instant.ofEpochMilli(now).atZone(SEOUL).toLocalDate();
@@ -39,7 +48,10 @@ final class StudyRoom {
                 changed.add(id);
             }
         });
-        boolean full = seats(now).size() == CAPACITY;
+        if (!layout.enforceFullRestLimit()) {
+            return changed;
+        }
+        boolean full = seats(now).size() == layout.capacity();
         participants.forEach((id, p) -> {
             if (p.state != State.PAUSED) return;
             if (!full && p.confirm != null) {

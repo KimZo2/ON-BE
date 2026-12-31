@@ -102,6 +102,7 @@ public class SecurityConfig {
                         .requestMatchers(org.springframework.web.cors.CorsUtils::isPreFlightRequest).permitAll()
                         .requestMatchers(AUTH_WHITELIST).permitAll()
                         .requestMatchers(HttpMethod.POST, "/guest/session").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/guest/rooms/invite/preview").permitAll()
                         .anyRequest().authenticated()
                 )
 
@@ -117,7 +118,7 @@ public class SecurityConfig {
 
         configuration.setAllowedOrigins(List.of(FRONTEND_ORIGINS));
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
-        configuration.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "Cache-Control", "X-ON-Guest"));
+        configuration.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "Cache-Control", "X-ON-Guest", "Idempotency-Key"));
         configuration.setAllowCredentials(true);
         configuration.setExposedHeaders(Arrays.asList("Set-Cookie", "Authorization"));
         configuration.setMaxAge(3600L); // Preflight 요청 캐시 시간 (1시간)

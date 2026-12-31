@@ -1,17 +1,23 @@
 package com.KimZo2.Back.global.config;
 
 import com.KimZo2.Back.global.listener.RedisKeyExpirationListener;
+import io.lettuce.core.ClientOptions;
+import io.lettuce.core.SocketOptions;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.listener.PatternTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
+
+import java.time.Duration;
 
 @Configuration
 public class RedisConfig {
@@ -22,19 +28,33 @@ public class RedisConfig {
     @Value("${spring.data.redis.port}")
     private int port;
 
+    @Value("${app.redis.command-timeout-ms:2500}")
+    private long commandTimeoutMs;
+
+    private LettuceConnectionFactory buildConnectionFactory(int database) {
+        RedisStandaloneConfiguration standalone = new RedisStandaloneConfiguration(host, port);
+        standalone.setDatabase(database);
+        Duration timeout = Duration.ofMillis(commandTimeoutMs);
+        LettuceClientConfiguration clientConfig = LettuceClientConfiguration.builder()
+                .commandTimeout(timeout)
+                .clientOptions(ClientOptions.builder()
+                        .socketOptions(SocketOptions.builder()
+                                .connectTimeout(timeout)
+                                .build())
+                        .build())
+                .build();
+        return new LettuceConnectionFactory(standalone, clientConfig);
+    }
+
     @Bean(name = "redisConnectionFactoryDb0")
     @Primary
     public RedisConnectionFactory redisConnectionFactoryDb0() {
-        LettuceConnectionFactory lettuceConnectionFactory = new LettuceConnectionFactory(host, port);
-        lettuceConnectionFactory.setDatabase(0);
-        return lettuceConnectionFactory;
+        return buildConnectionFactory(0);
     }
 
     @Bean(name = "redisConnectionFactoryDb1")
     public RedisConnectionFactory redisConnectionFactoryDb1() {
-        LettuceConnectionFactory lettuceConnectionFactory = new LettuceConnectionFactory(host, port);
-        lettuceConnectionFactory.setDatabase(1);
-        return lettuceConnectionFactory;
+        return buildConnectionFactory(1);
     }
 
     @Bean(name = "redisTemplate")

@@ -78,6 +78,38 @@ class StudyRoomTest {
     }
 
     @Test
+    void friendRoomDisablesFullRoomRestEvictionWhileKeepingTenMinuteHoldAndCapacityBounds() {
+        var seats = new java.util.LinkedHashMap<Integer, RoomLayout.SeatPoint>();
+        for (int i = 1; i <= 4; i++) {
+            seats.put(i, new RoomLayout.SeatPoint(i, 100 * i, 100, 100 * i, 100));
+        }
+        var friendLayout = new RoomLayout("club-solo-v1-4", 4, 880, 672, 200, 200, "down", 80, false, seats);
+        var room = new StudyRoom(friendLayout);
+        UUID restingId = UUID.randomUUID();
+        var resting = participant("resting");
+        resting.sit(1, START);
+        resting.pause(START);
+        room.participants.put(restingId, resting);
+        for (int i = 2; i <= 4; i++) {
+            var p = participant("p-" + i);
+            p.sit(i, START);
+            room.participants.put(UUID.randomUUID(), p);
+        }
+        // Full room after 30+ minutes must NOT trigger confirmation or eviction in a friend room.
+        assertThat(room.expireSeats(START + 3_600_000)).isEmpty();
+        assertThat(resting.state).isEqualTo(PAUSED);
+        assertThat(resting.confirm).isNull();
+        assertThat(resting.seat).isEqualTo(1);
+
+        // 10-minute stand hold still expires normally.
+        resting.stand(START + 3_600_000);
+        assertThat(room.expireSeats(START + 3_600_000 + 599_999)).isEmpty();
+        assertThat(room.expireSeats(START + 3_600_000 + 600_000)).containsExactly(restingId);
+        assertThat(resting.state).isEqualTo(FREE);
+        assertThat(resting.seat).isNull();
+    }
+
+    @Test
     void newServiceRestoresOnlyTheStoredTotalWithoutSeatingOrChargingDowntime() {
         long restart = START + 20_000;
         var store = mock(StudyStore.class);

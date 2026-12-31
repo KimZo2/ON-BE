@@ -9,9 +9,12 @@ public record MoveCommand(Double x, Double y, Long seq, String direction, Boolea
     private static final Set<String> DIRECTIONS = Set.of("up", "down", "left", "right");
 
     public boolean valid(boolean guest) {
-        // Existing member maps use a different coordinate space from the school.
+        return valid(guest ? 3120 : 16384, guest ? 992 : 16384);
+    }
+
+    public boolean valid(double maxWidth, double maxHeight) {
         return x != null && y != null && Double.isFinite(x) && Double.isFinite(y)
-                && x >= 0 && y >= 0 && x <= (guest ? 3120 : 16384) && y <= (guest ? 992 : 16384)
+                && x >= 0 && y >= 0 && x <= maxWidth && y <= maxHeight
                 && seq != null && seq >= 0 && seq <= 9_999_999_999_999L
                 && direction != null && DIRECTIONS.contains(direction) && isMoving != null;
     }

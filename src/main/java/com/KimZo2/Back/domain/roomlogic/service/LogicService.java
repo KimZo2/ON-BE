@@ -6,8 +6,12 @@ import com.KimZo2.Back.domain.roomlogic.dto.*;
 import com.KimZo2.Back.domain.roomlogic.repository.PositionRepository;
 import com.KimZo2.Back.domain.roomlogic.repository.PresenceRepository;
 import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
-import lombok.RequiredArgsConstructor;
+import com.KimZo2.Back.domain.study.RoomLayout;
+import com.KimZo2.Back.domain.study.RoomLayouts;
+import com.KimZo2.Back.global.util.KeyFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -16,13 +20,28 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Service
-@RequiredArgsConstructor
 public class LogicService {
     private final PresenceRepository presence;
     private final PositionRepository positions;
     private final SimpMessagingTemplate messages;
+    private final StringRedisTemplate redis;
+    private final RoomLayouts layouts;
     @Value("${app.room.session.presence-ttl-seconds:120}") private int presenceTtl;
     @Value("${app.room.session.userroom-ttl-seconds:360}") private int roomTtl;
+
+    @Autowired
+    public LogicService(PresenceRepository presence, PositionRepository positions, SimpMessagingTemplate messages,
+                        StringRedisTemplate redis, RoomLayouts layouts) {
+        this.presence = presence;
+        this.positions = positions;
+        this.messages = messages;
+        this.redis = redis;
+        this.layouts = layouts;
+    }
+
+    public LogicService(PresenceRepository presence, PositionRepository positions, SimpMessagingTemplate messages) {
+        this(presence, positions, messages, null, new RoomLayouts(Map.of()));
+    }
 
     // Keep versions only. A late flush must never replay coordinates from a prior connection.
     private final Map<UUID, Map<UUID, Long>> pending = new ConcurrentHashMap<>();
@@ -33,7 +52,7 @@ public class LogicService {
 
     public MoveAck updatePosition(UUID roomId, RoomPrincipal user, String sessionId, MoveCommand cmd) {
         long now = System.currentTimeMillis();
-        if (!cmd.valid(user.guest())) return new MoveAck(roomId, false, LogicCode.OUT_OF_BOUNDS, 0, now, 0);
+        if (!inBounds(roomId, user.guest(), cmd)) return new MoveAck(roomId, false, LogicCode.OUT_OF_BOUNDS, 0, now, 0);
         var result = positions.move(roomId, user, sessionId, cmd, now);
         if (result.status() != LogicCode.OK) return new MoveAck(roomId, false, result.status(), result.seq(), now, 0);
         var pos = result.position();
@@ -71,6 +90,14 @@ public class LogicService {
             var changes = pending.remove(id);
             if (changes != null) publish(id, changes);
         }
+    }
+
+    private boolean inBounds(UUID roomId, boolean guest, MoveCommand cmd) {
+        if (!guest) return cmd.valid(false);
+        Object raw = redis == null || redis.opsForHash() == null ? null
+                : redis.opsForHash().get(KeyFactory.roomMeta(roomId), "layoutId");
+        RoomLayout layout = layouts.find(raw == null ? null : raw.toString()).orElseGet(layouts::schoolPublic);
+        return cmd.valid(layout.width(), layout.height());
     }
 
     private void publish(UUID roomId, Map<UUID, Long> versions) {
