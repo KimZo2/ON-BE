@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -22,7 +23,15 @@ import java.util.concurrent.atomic.AtomicLong;
 @Slf4j
 @RequiredArgsConstructor
 public class RoomConnections {
-    public record Binding(UUID roomId, RoomPrincipal user, boolean leaving) {}
+    public record Binding(UUID roomId, RoomPrincipal user, boolean leaving, UUID meetingId, UUID endedMeetingId) {
+        public Binding(UUID roomId, RoomPrincipal user, boolean leaving) {
+            this(roomId, user, leaving, null, null);
+        }
+
+        public Binding(UUID roomId, RoomPrincipal user, boolean leaving, UUID meetingId) {
+            this(roomId, user, leaving, meetingId, null);
+        }
+    }
     private record PendingAbort(UUID targetRoomId, UUID previousRoomId, String attemptId) {}
 
     private final Map<String, Binding> joined = new ConcurrentHashMap<>();
@@ -61,7 +70,7 @@ public class RoomConnections {
     public UUID roomOf(UUID userId) {
         if (userId == null) return null;
         for (Binding binding : joined.values()) {
-            if (!binding.leaving() && binding.user().id().equals(userId)) {
+            if (!binding.leaving() && binding.endedMeetingId() == null && binding.user().id().equals(userId)) {
                 return binding.roomId();
             }
         }
@@ -123,7 +132,8 @@ public class RoomConnections {
 
     public boolean authorized(String sessionId, UUID roomId, boolean expirationNotice) {
         Binding binding = joined.get(sessionId);
-        if (binding == null || !binding.roomId().equals(roomId) || binding.leaving() || binding.user().expired()) return false;
+        if (binding == null || !binding.roomId().equals(roomId) || binding.leaving()
+                || binding.endedMeetingId() != null || binding.user().expired()) return false;
         // Redis has already expired the metadata by the time the final notice is published.
         if (expirationNotice) return true;
         UUID userId = binding.user().id();
@@ -149,14 +159,46 @@ public class RoomConnections {
         return false;
     }
 
+    public boolean authorizedForEndedMeeting(String sessionId, UUID roomId, UUID meetingId) {
+        Binding binding = joined.get(sessionId);
+        if (binding == null || !binding.roomId().equals(roomId) || binding.leaving() || binding.user().expired()) {
+            return false;
+        }
+        return Objects.equals(binding.meetingId(), meetingId)
+                && (binding.endedMeetingId() == null || binding.endedMeetingId().equals(meetingId));
+    }
+
+    public UUID meetingIdOf(String sessionId) {
+        Binding binding = joined.get(sessionId);
+        return binding == null ? null : binding.meetingId();
+    }
+
+    public boolean isFriendRoom(UUID roomId) {
+        return "FRIEND_SOLO".equals(redis.opsForHash().get(KeyFactory.roomMeta(roomId), "roomKind"));
+    }
+
+    public void markMeetingEnded(UUID roomId, UUID meetingId) {
+        joined.replaceAll((sessionId, binding) ->
+                binding.roomId().equals(roomId)
+                        && Objects.equals(binding.meetingId(), meetingId)
+                        && !binding.leaving()
+                        && binding.endedMeetingId() == null
+                        ? new Binding(roomId, binding.user(), false, binding.meetingId(), meetingId)
+                        : binding);
+    }
+
     public void bind(String sessionId, UUID roomId, RoomPrincipal user) {
-        joined.put(sessionId, new Binding(roomId, user, false));
+        bind(sessionId, roomId, user, null);
+    }
+
+    public void bind(String sessionId, UUID roomId, RoomPrincipal user, UUID meetingId) {
+        joined.put(sessionId, new Binding(roomId, user, false, meetingId, null));
     }
 
     // The transport close event can run before the controller receives an explicit LEAVE.
     public void markLeaving(String sessionId, UUID roomId) {
         joined.computeIfPresent(sessionId, (key, binding) -> binding.roomId().equals(roomId)
-                ? new Binding(roomId, binding.user(), true) : binding);
+                ? new Binding(roomId, binding.user(), true, binding.meetingId(), binding.endedMeetingId()) : binding);
     }
 
     public Binding remove(String sessionId, UUID roomId) {

@@ -73,6 +73,7 @@ final class StudyRoom {
 
     static final class Participant {
         String session;
+        UUID meetingId;
         Integer seat;
         State state = State.FREE;
         Long hold;

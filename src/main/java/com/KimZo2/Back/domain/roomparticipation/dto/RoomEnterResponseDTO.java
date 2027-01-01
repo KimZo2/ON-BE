@@ -22,8 +22,19 @@ public class RoomEnterResponseDTO {
     private String layoutId;
     private Integer maxParticipants;
     private Instant meetingEndsAt;
+    private Instant serverNow;
+    private UUID meetingId;
+    private String meetingState;
+    private Instant retainUntil;
+    private Integer durationHours;
 
     public RoomEnterResponseDTO(UUID roomId, String message, String userId, String nickName, int avatar, int count) {
-        this(roomId, message, userId, nickName, avatar, count, null, null, null, null, null);
+        this(roomId, message, userId, nickName, avatar, count, null, null, null, null, null, null, null, null, null, null);
+    }
+
+    public RoomEnterResponseDTO(UUID roomId, String message, String userId, String nickName, int avatar, int count,
+                                String name, String roomKind, String layoutId, Integer maxParticipants, Instant meetingEndsAt) {
+        this(roomId, message, userId, nickName, avatar, count, name, roomKind, layoutId, maxParticipants,
+                meetingEndsAt, null, null, null, null, null);
     }
 }

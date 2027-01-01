@@ -63,3 +63,9 @@ CREATE TABLE IF NOT EXISTS room_meetings (
 
 CREATE UNIQUE INDEX IF NOT EXISTS room_meetings_active_room_uidx
     ON room_meetings(room_id) WHERE ended_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS room_meetings_active_ends_idx
+    ON room_meetings(ends_at) WHERE ended_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS rooms_friend_retain_idx
+    ON rooms(retain_until) WHERE access_mode = 'FRIEND_INVITE' AND retain_until IS NOT NULL;

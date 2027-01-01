@@ -79,7 +79,7 @@ public class GlobalExceptionHandler {
      * @return ApiResponse.onFailure()를 사용한 일관된 에러 응답
      */
     @ExceptionHandler(CustomException.class)
-    protected ResponseEntity<ApiResponse<Void>> handleCustomException(CustomException e) {
+    protected ResponseEntity<ApiResponse<Object>> handleCustomException(CustomException e) {
         // ErrorCode에서 정의한 code와 message를 가져옵니다.
         ErrorCode errorCode = e.getErrorCode();
         String code = errorCode.getCode();
@@ -92,10 +92,10 @@ public class GlobalExceptionHandler {
 
         // ApiResponse.onFailure()를 사용하여 실패 응답을 생성합니다.
         // HTTP Status도 ErrorCode에서 정의한 것을 사용합니다.
-        return new ResponseEntity<>(
-                ApiResponse.onFailure(code, message),
-                status
-        );
+        ApiResponse<Object> body = e.getData() != null
+                ? ApiResponse.onFailure(e.getData(), code, message)
+                : ApiResponse.onFailure(code, message);
+        return new ResponseEntity<>(body, status);
     }
 
     /**

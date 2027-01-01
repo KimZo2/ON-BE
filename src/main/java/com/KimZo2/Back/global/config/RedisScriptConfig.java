@@ -139,4 +139,142 @@ public class RedisScriptConfig {
         lua.setResultType(Long.class);
         return lua;
     }
+
+    @Bean
+    public DefaultRedisScript<Long> purgeFriendRoomLua() {
+        return new DefaultRedisScript<>("""
+                -- KEYS[1]: rooms:{roomId}
+                -- ARGV[1]: roomId
+                -- ARGV[2]: expectedMeetingId ('' = unconditional, '__EMPTY__' = only if missing/empty, else exact match)
+                local meta = KEYS[1]
+                local rid = ARGV[1]
+                local expected = ARGV[2] or ''
+                if expected ~= '' then
+                    local current = redis.call('HGET', meta, 'meetingId')
+                    if expected == '__EMPTY__' then
+                        if current and current ~= '' then return 0 end
+                    else
+                        if current ~= expected then return 0 end
+                    end
+                end
+                local function clearUser(uid)
+                    local sid = redis.call('HGET', meta .. ':sessions', uid)
+                    if sid then
+                        redis.call('DEL', 'presence:' .. rid .. ':' .. uid .. ':' .. sid)
+                    end
+                    if redis.call('GET', 'users:' .. uid .. ':rooms') == rid then
+                        redis.call('DEL', 'users:' .. uid .. ':rooms')
+                    end
+                end
+                for _, uid in ipairs(redis.call('SMEMBERS', meta .. ':members')) do
+                    clearUser(uid)
+                end
+                for _, uid in ipairs(redis.call('HKEYS', meta .. ':sessions')) do
+                    clearUser(uid)
+                end
+                redis.call('DEL',
+                    meta,
+                    meta .. ':members',
+                    meta .. ':pos',
+                    meta .. ':seen',
+                    meta .. ':nicknames',
+                    meta .. ':sessions',
+                    meta .. ':grace',
+                    meta .. ':moveBudget',
+                    'rooms:notify:' .. rid
+                )
+                redis.call('SREM', 'rooms:active_list', rid)
+                redis.call('ZREM', 'rooms:hot', rid)
+                redis.call('ZREM', 'rooms:public', rid)
+                return 1
+                """, Long.class);
+    }
+
+    @Bean
+    public DefaultRedisScript<String> ensureFriendRoomRuntimeLua() {
+        return new DefaultRedisScript<>("""
+                -- KEYS[1]: rooms:{roomId}
+                -- ARGV: 1:roomId, 2:roomName, 3:maxParticipants, 4:creatorId, 5:createdAtMs, 6:nowMs,
+                --       7:layoutId, 8:spawnX, 9:spawnY, 10:spawnDir, 11:expectedMeetingId (UUID or 'PENDING')
+                local meta = KEYS[1]
+                local rid = ARGV[1]
+                local expected = ARGV[11]
+                local active = redis.call('HGET', meta, 'active')
+                local kind = redis.call('HGET', meta, 'roomKind')
+                local curMeeting = redis.call('HGET', meta, 'meetingId')
+                if active == 'true' and kind == 'FRIEND_SOLO' then
+                    if curMeeting and curMeeting ~= '' and curMeeting ~= 'PENDING' and curMeeting ~= expected then
+                        return 'CONFLICT:' .. curMeeting
+                    end
+                    if redis.call('HGET', meta, 'layoutId') == ARGV[7]
+                        and redis.call('HGET', meta, 'roomMaximumPersonCnt') == ARGV[3] then
+                        if expected == 'PENDING' then
+                            if not curMeeting or curMeeting == '' then
+                                redis.call('HSET', meta, 'meetingId', 'PENDING')
+                            end
+                            redis.call('HSET', meta, 'lastActiveMs', ARGV[6])
+                        elseif not curMeeting or curMeeting == '' or curMeeting == 'PENDING' then
+                            redis.call('HSET', meta, 'meetingId', expected)
+                        end
+                        redis.call('SADD', 'rooms:active_list', rid)
+                        redis.call('ZADD', 'rooms:hot', 'NX', ARGV[5], rid)
+                        redis.call('ZREM', 'rooms:public', rid)
+                        return 'OK'
+                    end
+                end
+                local count = redis.call('SCARD', meta .. ':members')
+                redis.call('HSET', meta,
+                    'roomName', ARGV[2],
+                    'visibility', '1',
+                    'roomBackgroundImg', '1',
+                    'roomMaximumPersonCnt', ARGV[3],
+                    'roomCurrentPersonCnt', count,
+                    'peak', count,
+                    'creatorId', ARGV[4],
+                    'createdAtMs', ARGV[5],
+                    'lastActiveMs', ARGV[6],
+                    'ttlSec', '0',
+                    'state', 'CREATED',
+                    'active', 'true',
+                    'roomKind', 'FRIEND_SOLO',
+                    'layoutId', ARGV[7],
+                    'spawnX', ARGV[8],
+                    'spawnY', ARGV[9],
+                    'spawnDir', ARGV[10],
+                    'meetingId', expected
+                )
+                if redis.call('HEXISTS', meta, 'version') == 0 then
+                    local version = 0
+                    for _, raw in ipairs(redis.call('HVALS', meta .. ':pos')) do
+                        if string.sub(raw, 1, 1) == '{' then
+                            local ok, decoded = pcall(cjson.decode, raw)
+                            if ok and decoded and decoded.version then
+                                version = math.max(version, tonumber(decoded.version) or 0)
+                            end
+                        end
+                    end
+                    redis.call('HSET', meta, 'version', version)
+                end
+                redis.call('SADD', 'rooms:active_list', rid)
+                redis.call('ZADD', 'rooms:hot', 'NX', ARGV[5], rid)
+                redis.call('ZREM', 'rooms:public', rid)
+                return 'OK'
+                """, String.class);
+    }
+
+    @Bean
+    public DefaultRedisScript<Long> stampFriendRoomMeetingLua() {
+        return new DefaultRedisScript<>("""
+                -- KEYS[1]: rooms:{roomId}
+                -- ARGV[1]: meetingId
+                local meta = KEYS[1]
+                if redis.call('HGET', meta, 'active') ~= 'true' then return 0 end
+                local cur = redis.call('HGET', meta, 'meetingId')
+                if not cur or cur == '' or cur == 'PENDING' then
+                    redis.call('HSET', meta, 'meetingId', ARGV[1])
+                    return 1
+                end
+                return cur == ARGV[1] and 1 or 0
+                """, Long.class);
+    }
 }

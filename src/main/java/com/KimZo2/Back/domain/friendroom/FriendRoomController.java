@@ -62,6 +62,22 @@ public class FriendRoomController {
         return ApiResponse.onSuccess(friendRooms.copyInvite(guest, roomId));
     }
 
+    @PostMapping("/{roomId}/meeting/extend")
+    public ApiResponse<ExtendMeetingResponse> extendMeeting(
+            @PathVariable UUID roomId,
+            @RequestBody(required = false) ExtendMeetingRequest body,
+            Authentication auth,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, NO_STORE);
+        if (!"1".equals(request.getHeader("X-ON-Guest"))) {
+            throw new CustomException(ErrorCode.ACCESS_DENIED);
+        }
+        RoomPrincipal guest = guestPrincipal(auth);
+        return ApiResponse.onSuccess(friendRooms.extendMeeting(guest, roomId, body));
+    }
+
     @GetMapping("/mine")
     public ApiResponse<List<OwnedRoomSummary>> mine(Authentication auth, HttpServletResponse response) {
         response.setHeader(HttpHeaders.CACHE_CONTROL, NO_STORE);

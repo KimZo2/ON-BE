@@ -2,6 +2,8 @@ package com.KimZo2.Back.global.config;
 
 import com.KimZo2.Back.domain.roomparticipation.RoomConnections;
 import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
@@ -25,10 +27,11 @@ import java.util.regex.Pattern;
 public class SubscribeGuard implements ChannelInterceptor {
     private final RoomConnections connections;
     private final SocketRegistry sockets;
+    private final ObjectMapper objectMapper;
     private static final Pattern ROOM = Pattern.compile(
             "^/(app|topic)/room/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})/([a-z-]+)$");
-    private static final Set<String> TOPICS = Set.of("msg", "leave", "expiration", "notification", "pos", "pos-snapshot", "chat", "study");
-    private static final Set<String> GUEST_ACTIONS = Set.of("msg", "leave", "expiration", "notification", "ping", "pos", "sync", "move", "study");
+    private static final Set<String> TOPICS = Set.of("msg", "leave", "expiration", "notification", "pos", "pos-snapshot", "chat", "study", "meeting");
+    private static final Set<String> GUEST_ACTIONS = Set.of("msg", "leave", "expiration", "notification", "ping", "pos", "sync", "move", "study", "meeting");
     private static final Set<String> COMMANDS = Set.of("leave", "ping", "move", "sync", "chat", "study");
 
     @Override
@@ -63,12 +66,15 @@ public class SubscribeGuard implements ChannelInterceptor {
         if (!subscribe && action.equals("join")) return message;
         if (!(subscribe ? TOPICS : COMMANDS).contains(action)) return null;
         if (user.guest() && !GUEST_ACTIONS.contains(action)) return null;
-        if (action.equals("study") && !user.guest()) return null;
+        if ((action.equals("study") || action.equals("meeting")) && !user.guest()) return null;
         String session = frame.getSessionId();
         UUID room = UUID.fromString(match.group(2));
         boolean authorized;
         try {
             authorized = connections.authorized(session, room);
+            if (authorized && subscribe && action.equals("meeting") && !connections.isFriendRoom(room)) {
+                return null;
+            }
         } catch (DataAccessException e) {
             log.warn("Redis unavailable during room authorization for {}", room, e);
             return null;
@@ -93,13 +99,33 @@ public class SubscribeGuard implements ChannelInterceptor {
                 var match = ROOM.matcher(dest);
                 if (!match.matches()) return null;
                 try {
-                    return connections.authorized(SimpMessageHeaderAccessor.getSessionId(headers),
-                            UUID.fromString(match.group(2)), match.group(3).equals("expiration")) ? message : null;
+                    UUID roomId = UUID.fromString(match.group(2));
+                    String topic = match.group(3);
+                    String sessionId = SimpMessageHeaderAccessor.getSessionId(headers);
+                    if (topic.equals("meeting")) {
+                        UUID endedMeetingId = extractEndedMeetingId(message.getPayload());
+                        if (endedMeetingId != null) {
+                            return connections.authorizedForEndedMeeting(sessionId, roomId, endedMeetingId) ? message : null;
+                        }
+                    }
+                    return connections.authorized(sessionId, roomId, topic.equals("expiration")) ? message : null;
                 } catch (DataAccessException e) {
                     log.warn("Redis unavailable during outbound authorization for {}", dest, e);
                     return null;
                 }
             }
         };
+    }
+
+    private UUID extractEndedMeetingId(Object payload) {
+        if (!(payload instanceof byte[] bytes)) return null;
+        try {
+            JsonNode node = objectMapper.readTree(bytes);
+            if (!"ENDED".equals(node.path("type").asText(null))) return null;
+            String id = node.path("meetingId").asText(null);
+            return id == null ? null : UUID.fromString(id);
+        } catch (Exception e) {
+            return null;
+        }
     }
 }
