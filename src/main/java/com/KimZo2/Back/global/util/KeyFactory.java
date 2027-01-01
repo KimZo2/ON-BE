@@ -18,6 +18,8 @@ public final class KeyFactory {
     public static String roomPublic() {return "rooms:public";}
     public static String roomActive() {return "rooms:active_list";}
     public static String roomNotify(UUID r) {return "rooms:notify:" + r;}
+    public static String ownerRecoverPlayerRate(UUID playerId) { return "rate:owner_recover:player:" + playerId; }
+    public static String ownerRecoverIpRate(String ipHash) { return "rate:owner_recover:ip:" + ipHash; }
 
 
     public static String ROOM_META_PREFIX = "rooms:";

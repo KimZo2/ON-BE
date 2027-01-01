@@ -54,6 +54,21 @@ class LocalFriendRoomDisabledTest extends LocalRoomFixture {
                             .content(json.writeValueAsString(Map.of("meetingId", UUID.randomUUID(), "expectedEndsAt", now.plusSeconds(14400)))))
                     .andExpect(status().isForbidden());
 
+            mvc.perform(post("/guest/rooms/" + roomId + "/owner/recovery-code/reissue").cookie(guest.cookie())
+                            .header("Origin", ORIGIN).header("X-ON-Guest", "1"))
+                    .andExpect(status().isForbidden());
+
+            mvc.perform(post("/guest/rooms/owner/recover").cookie(guest.cookie())
+                            .header("Origin", ORIGIN).header("X-ON-Guest", "1")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of(
+                                    "recoveryCode", "0000-0000-0000-0000-0000-0000",
+                                    "operationId", UUID.randomUUID().toString()))))
+                    .andExpect(status().isForbidden());
+
+            mvc.perform(get("/guest/rooms/owner/recover/operations/" + UUID.randomUUID()).cookie(guest.cookie()))
+                    .andExpect(status().isForbidden());
+
             var socket = connect(guest, null);
             var queue = listen(socket, "/user/queue/join");
             socket.send("/app/room/" + roomId + "/join", Map.of("inviteToken", token));

@@ -61,6 +61,12 @@ public enum ErrorCode {
     MEETING_ALREADY_EXTENDED(HttpStatus.CONFLICT, "MEETING_ALREADY_EXTENDED", "이미 연장된 모임입니다."),
     MEETING_EXTEND_TOO_EARLY(HttpStatus.CONFLICT, "MEETING_EXTEND_TOO_EARLY", "종료 30분 전부터 연장할 수 있습니다."),
     MEETING_ENDED(HttpStatus.CONFLICT, "MEETING_ENDED", "이미 종료된 모임입니다."),
+    RECOVERY_CODE_INVALID(HttpStatus.NOT_FOUND, "RECOVERY_CODE_INVALID", "유효하지 않은 복구 코드입니다."),
+    ALREADY_ROOM_OWNER(HttpStatus.CONFLICT, "ALREADY_ROOM_OWNER", "이미 이 방의 방장입니다."),
+    RECOVERY_OPERATION_CONFLICT(HttpStatus.CONFLICT, "RECOVERY_OPERATION_CONFLICT", "이미 처리된 복구 요청입니다."),
+    RECOVERY_OPERATION_NOT_FOUND(HttpStatus.NOT_FOUND, "RECOVERY_OPERATION_NOT_FOUND", "확인할 수 있는 복구 결과가 없습니다."),
+    RECOVERY_RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "RECOVERY_RATE_LIMITED", "복구 시도가 너무 많습니다. 잠시 후 다시 시도해주세요."),
+    RECOVERY_TEMPORARILY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "RECOVERY_TEMPORARILY_UNAVAILABLE", "일시적으로 복구 요청을 처리할 수 없습니다."),
 
     // participation / websocket exception
     ROOM_NOT_FOUND_OR_EXPIRED(HttpStatus.NOT_FOUND, "JOIN_001", "방을 찾을 수 없거나 이미 만료된 방입니다."),

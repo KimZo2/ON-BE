@@ -277,4 +277,28 @@ public class RedisScriptConfig {
                 return cur == ARGV[1] and 1 or 0
                 """, Long.class);
     }
+
+    @Bean
+    public DefaultRedisScript<Long> ownerRecoveryRateLimitLua() {
+        return new DefaultRedisScript<>("""
+                -- KEYS[1]: rate:owner_recover:player:{playerId}
+                -- KEYS[2]: rate:owner_recover:ip:{ipHash}
+                -- ARGV[1]: playerLimit, ARGV[2]: ipLimit, ARGV[3]: windowSeconds
+                local pLimit = tonumber(ARGV[1])
+                local iLimit = tonumber(ARGV[2])
+                local ttl = tonumber(ARGV[3])
+                local pCount = tonumber(redis.call('GET', KEYS[1]) or '0')
+                local iCount = tonumber(redis.call('GET', KEYS[2]) or '0')
+                if pCount >= pLimit or iCount >= iLimit then
+                    local pTtl = pCount >= pLimit and redis.call('TTL', KEYS[1]) or 0
+                    local iTtl = iCount >= iLimit and redis.call('TTL', KEYS[2]) or 0
+                    return math.max(pTtl, iTtl, 1)
+                end
+                local np = redis.call('INCR', KEYS[1])
+                if np == 1 then redis.call('EXPIRE', KEYS[1], ttl) end
+                local ni = redis.call('INCR', KEYS[2])
+                if ni == 1 then redis.call('EXPIRE', KEYS[2], ttl) end
+                return 0
+                """, Long.class);
+    }
 }

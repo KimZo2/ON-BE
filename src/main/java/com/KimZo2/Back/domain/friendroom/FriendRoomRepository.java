@@ -47,6 +47,21 @@ public class FriendRoomRepository {
             Instant createdAt
     ) {}
 
+    public record RecoveryCodeRecord(
+            UUID id,
+            UUID roomId,
+            String codeHash,
+            Instant createdAt
+    ) {}
+
+    public record RecoveryOperationRecord(
+            String operationId,
+            UUID requesterPlayerId,
+            UUID roomId,
+            Instant completedAt,
+            Instant expiresAt
+    ) {}
+
     private record ActiveMeetingRow(UUID id, Instant endsAt) {}
 
     private static final String ROOM_SELECT = """
@@ -267,5 +282,104 @@ public class FriendRoomRepository {
                 WHERE m.id = ? AND m.room_id = ? AND m.ended_at IS NOT NULL
                 """, (rs, rowNum) -> rs.getTimestamp("ended_at").toInstant(), meetingId, roomId)
                 .stream().findFirst();
+    }
+
+    public void insertRecoveryCode(UUID id, UUID roomId, String codeHash, Instant createdAt) {
+        db.update("""
+                INSERT INTO room_owner_recovery_codes (id, room_id, code_hash, created_at)
+                VALUES (?, ?, ?, ?)
+                """, id, roomId, codeHash, Timestamp.from(createdAt));
+    }
+
+    public Optional<RecoveryCodeRecord> findActiveRecoveryCodeByHash(String codeHash) {
+        return db.query("""
+                SELECT c.id, c.room_id, c.code_hash, c.created_at
+                FROM room_owner_recovery_codes c
+                JOIN rooms r ON r.id = c.room_id
+                WHERE c.code_hash = ? AND c.revoked_at IS NULL AND c.used_at IS NULL
+                  AND r.access_mode = ? AND r.status = true
+                """, (rs, rowNum) -> new RecoveryCodeRecord(
+                rs.getObject("id", UUID.class),
+                rs.getObject("room_id", UUID.class),
+                rs.getString("code_hash"),
+                rs.getTimestamp("created_at").toInstant()
+        ), codeHash, ACCESS_MODE_FRIEND_INVITE).stream().findFirst();
+    }
+
+    public Optional<RecoveryCodeRecord> findActiveRecoveryCodeByRoomIdForUpdate(UUID roomId) {
+        return db.query("""
+                SELECT id, room_id, code_hash, created_at
+                FROM room_owner_recovery_codes
+                WHERE room_id = ? AND revoked_at IS NULL AND used_at IS NULL
+                FOR UPDATE
+                """, (rs, rowNum) -> new RecoveryCodeRecord(
+                rs.getObject("id", UUID.class),
+                rs.getObject("room_id", UUID.class),
+                rs.getString("code_hash"),
+                rs.getTimestamp("created_at").toInstant()
+        ), roomId).stream().findFirst();
+    }
+
+    public int revokeActiveRecoveryCodes(UUID roomId, Instant now) {
+        return db.update("""
+                UPDATE room_owner_recovery_codes
+                SET revoked_at = ?
+                WHERE room_id = ? AND revoked_at IS NULL AND used_at IS NULL
+                """, Timestamp.from(now), roomId);
+    }
+
+    public int markRecoveryCodeUsed(UUID codeId, Instant now) {
+        return db.update("""
+                UPDATE room_owner_recovery_codes
+                SET used_at = ?
+                WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL
+                """, Timestamp.from(now), codeId);
+    }
+
+    public int updateRoomOwner(UUID roomId, UUID newOwnerPlayerId) {
+        return db.update("""
+                UPDATE rooms
+                SET owner_player_id = ?, idempotency_key = NULL
+                WHERE id = ? AND access_mode = ? AND status = true
+                """, newOwnerPlayerId, roomId, ACCESS_MODE_FRIEND_INVITE);
+    }
+
+    public boolean hasActiveRecoveryCode(UUID roomId) {
+        Integer count = db.queryForObject("""
+                SELECT COUNT(*)
+                FROM room_owner_recovery_codes
+                WHERE room_id = ? AND revoked_at IS NULL AND used_at IS NULL
+                """, Integer.class, roomId);
+        return count != null && count > 0;
+    }
+
+    public int insertRecoveryOperation(String operationId, UUID requesterPlayerId, UUID roomId,
+                                       Instant completedAt, Instant expiresAt) {
+        return db.update("""
+                INSERT INTO room_owner_recovery_operations (operation_id, requester_player_id, room_id, completed_at, expires_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (requester_player_id, operation_id) DO NOTHING
+                """, operationId, requesterPlayerId, roomId, Timestamp.from(completedAt), Timestamp.from(expiresAt));
+    }
+
+    public Optional<RecoveryOperationRecord> findRecoveryOperation(UUID requesterPlayerId, String operationId) {
+        return db.query("""
+                SELECT operation_id, requester_player_id, room_id, completed_at, expires_at
+                FROM room_owner_recovery_operations
+                WHERE requester_player_id = ? AND operation_id = ?
+                """, (rs, rowNum) -> new RecoveryOperationRecord(
+                rs.getString("operation_id"),
+                rs.getObject("requester_player_id", UUID.class),
+                rs.getObject("room_id", UUID.class),
+                rs.getTimestamp("completed_at").toInstant(),
+                rs.getTimestamp("expires_at").toInstant()
+        ), requesterPlayerId, operationId).stream().findFirst();
+    }
+
+    public int deleteExpiredRecoveryOperations(Instant now) {
+        return db.update("""
+                DELETE FROM room_owner_recovery_operations
+                WHERE expires_at <= ?
+                """, Timestamp.from(now));
     }
 }

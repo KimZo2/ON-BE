@@ -21,6 +21,7 @@ import java.util.UUID;
 public class FriendRoomController {
     private static final String NO_STORE = "no-store";
     private final FriendRoomService friendRooms;
+    private final RecoveryRateLimiter recoveryRateLimiter;
 
     @PostMapping
     public ApiResponse<CreatedRoomResponse> create(
@@ -83,6 +84,56 @@ public class FriendRoomController {
         response.setHeader(HttpHeaders.CACHE_CONTROL, NO_STORE);
         RoomPrincipal guest = guestPrincipal(auth);
         return ApiResponse.onSuccess(friendRooms.listMine(guest));
+    }
+
+    @PostMapping("/{roomId}/owner/recovery-code/reissue")
+    public ApiResponse<ReissueRecoveryCodeResponse> reissueRecoveryCode(
+            @PathVariable UUID roomId,
+            Authentication auth,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, NO_STORE);
+        if (!"1".equals(request.getHeader("X-ON-Guest"))) {
+            throw new CustomException(ErrorCode.ACCESS_DENIED);
+        }
+        RoomPrincipal guest = guestPrincipal(auth);
+        return ApiResponse.onSuccess(friendRooms.reissueRecoveryCode(guest, roomId));
+    }
+
+    @PostMapping("/owner/recover")
+    public ApiResponse<RecoverOwnershipResponse> recoverOwnership(
+            @RequestBody(required = false) RecoverOwnershipRequest body,
+            Authentication auth,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, NO_STORE);
+        if (!"1".equals(request.getHeader("X-ON-Guest"))) {
+            throw new CustomException(ErrorCode.ACCESS_DENIED);
+        }
+        RoomPrincipal guest = guestPrincipal(auth);
+        if (!friendRooms.enabled()) {
+            throw new CustomException(ErrorCode.ACCESS_DENIED);
+        }
+        String clientIp = recoveryRateLimiter.resolveClientIp(request);
+        var limit = friendRooms.checkRecoveryRateLimit(guest.id(), clientIp);
+        if (!limit.allowed()) {
+            response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(limit.retryAfterSeconds()));
+            throw new CustomException(ErrorCode.RECOVERY_RATE_LIMITED);
+        }
+        return ApiResponse.onSuccess(friendRooms.recoverOwnership(guest, body));
+    }
+
+    @GetMapping("/owner/recover/operations/{operationId}")
+    public ApiResponse<RecoveryOperationStatusResponse> recoveryOperationStatus(
+            @PathVariable String operationId,
+            Authentication auth,
+            HttpServletResponse response
+    ) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, NO_STORE);
+        RoomPrincipal guest = guestPrincipal(auth);
+        return ApiResponse.onSuccess(friendRooms.getRecoveryOperationStatus(guest, operationId));
     }
 
     private static RoomPrincipal guestPrincipal(Authentication auth) {

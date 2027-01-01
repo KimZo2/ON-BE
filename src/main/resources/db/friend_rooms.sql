@@ -69,3 +69,28 @@ CREATE INDEX IF NOT EXISTS room_meetings_active_ends_idx
 
 CREATE INDEX IF NOT EXISTS rooms_friend_retain_idx
     ON rooms(retain_until) WHERE access_mode = 'FRIEND_INVITE' AND retain_until IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS room_owner_recovery_codes (
+    id uuid PRIMARY KEY,
+    room_id uuid NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    code_hash varchar(64) NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at timestamptz,
+    used_at timestamptz
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS room_owner_recovery_codes_active_room_uidx
+    ON room_owner_recovery_codes(room_id)
+    WHERE revoked_at IS NULL AND used_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS room_owner_recovery_operations (
+    operation_id varchar(64) NOT NULL,
+    requester_player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    room_id uuid NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    completed_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (requester_player_id, operation_id)
+);
+
+CREATE INDEX IF NOT EXISTS room_owner_recovery_operations_expires_idx
+    ON room_owner_recovery_operations(expires_at);

@@ -2,6 +2,8 @@ package com.KimZo2.Back.domain.friendroom;
 
 import com.KimZo2.Back.domain.friendroom.FriendRoomRepository.FriendRoomRecord;
 import com.KimZo2.Back.domain.friendroom.FriendRoomRepository.InviteRecord;
+import com.KimZo2.Back.domain.friendroom.FriendRoomRepository.RecoveryCodeRecord;
+import com.KimZo2.Back.domain.friendroom.FriendRoomRepository.RecoveryOperationRecord;
 import com.KimZo2.Back.domain.room.dto.JoinResult.JoinStatus;
 import com.KimZo2.Back.domain.roomparticipation.RoomConnections;
 import com.KimZo2.Back.domain.roomparticipation.RoomPrincipal;
@@ -49,9 +51,12 @@ public class FriendRoomService {
 
     private final boolean enabled;
     private final int liveTtlSeconds;
+    private final Duration recoveryOperationTtl;
     private final Clock clock;
     private final FriendRoomRepository repository;
     private final InviteTokenCipher cipher;
+    private final RecoveryCodeGenerator recoveryCodes;
+    private final RecoveryRateLimiter recoveryRateLimiter;
     private final RoomLayouts layouts;
     private final StringRedisTemplate redis;
     private final TransactionTemplate transactions;
@@ -65,9 +70,12 @@ public class FriendRoomService {
     public FriendRoomService(
             @Value("${app.friend-room.enabled:false}") boolean enabled,
             @Value("${app.room.session.presence-ttl-seconds:120}") int liveTtlSeconds,
+            @Value("${app.friend-room.recovery.operation-ttl-seconds:900}") long recoveryOperationTtlSeconds,
             Clock clock,
             FriendRoomRepository repository,
             InviteTokenCipher cipher,
+            RecoveryCodeGenerator recoveryCodes,
+            RecoveryRateLimiter recoveryRateLimiter,
             RoomLayouts layouts,
             StringRedisTemplate redis,
             TransactionTemplate transactions,
@@ -80,9 +88,12 @@ public class FriendRoomService {
     ) {
         this.enabled = enabled;
         this.liveTtlSeconds = liveTtlSeconds;
+        this.recoveryOperationTtl = Duration.ofSeconds(Math.max(60L, recoveryOperationTtlSeconds));
         this.clock = clock;
         this.repository = repository;
         this.cipher = cipher;
+        this.recoveryCodes = recoveryCodes;
+        this.recoveryRateLimiter = recoveryRateLimiter;
         this.layouts = layouts;
         this.redis = redis;
         this.transactions = transactions;
@@ -111,13 +122,15 @@ public class FriendRoomService {
             String meetingState,
             Instant meetingEndsAt,
             Instant retainUntil,
-            String inviteToken
+            String inviteToken,
+            String recoveryCode
     ) {
         @Override
         public String toString() {
             return "CreatedRoomResponse[roomId=" + roomId + ", maxParticipants=" + maxParticipants
                     + ", layoutId=" + layoutId + ", durationHours=" + durationHours
-                    + ", meetingState=" + meetingState + ", inviteToken=[REDACTED]]";
+                    + ", meetingState=" + meetingState
+                    + ", inviteToken=[REDACTED], recoveryCode=[REDACTED]]";
         }
     }
 
@@ -161,7 +174,64 @@ public class FriendRoomService {
             String meetingState,
             Instant meetingEndsAt,
             Instant retainUntil,
-            Integer currentParticipants
+            Integer currentParticipants,
+            boolean hasRecoveryCode
+    ) {}
+
+    public record ReissueRecoveryCodeResponse(
+            UUID roomId,
+            String recoveryCode,
+            Instant serverNow
+    ) {
+        @Override
+        public String toString() {
+            return "ReissueRecoveryCodeResponse[roomId=" + roomId + ", recoveryCode=[REDACTED], serverNow=" + serverNow + "]";
+        }
+    }
+
+    public record RecoverOwnershipRequest(String recoveryCode, String operationId) {
+        @Override
+        public String toString() {
+            return "RecoverOwnershipRequest[recoveryCode=[REDACTED], operationId=[REDACTED]]";
+        }
+    }
+
+    public record RecoverOwnershipResponse(
+            UUID roomId,
+            String name,
+            int maxParticipants,
+            String layoutId,
+            int durationHours,
+            Instant serverNow,
+            UUID meetingId,
+            String meetingState,
+            Instant meetingEndsAt,
+            Instant retainUntil,
+            String recoveryCode
+    ) {
+        @Override
+        public String toString() {
+            return "RecoverOwnershipResponse[roomId=" + roomId + ", meetingState=" + meetingState
+                    + ", recoveryCode=[REDACTED]]";
+        }
+    }
+
+    public record AlreadyOwnerData(
+            UUID roomId,
+            String name,
+            String meetingState,
+            Instant serverNow
+    ) {}
+
+    public record RecoveryOperationStatusResponse(
+            String operationId,
+            String status,
+            UUID roomId,
+            String name,
+            String meetingState,
+            Instant meetingEndsAt,
+            Instant retainUntil,
+            Instant serverNow
     ) {}
 
     public record ExtendMeetingRequest(UUID meetingId, Instant expectedEndsAt) {}
@@ -335,11 +405,16 @@ public class FriendRoomService {
                 String inviteToken = cipher.generateToken();
                 String tokenHash = cipher.hashToken(inviteToken);
                 String tokenCiphertext = cipher.encrypt(roomId, inviteToken);
+                String recoveryCode = recoveryCodes.generateDisplayCode();
+                String recoveryCodeHash = recoveryCodes.hashRaw(recoveryCode)
+                        .orElseThrow(() -> new IllegalStateException("Generated recovery code could not be hashed"));
                 repository.insertFriendRoom(roomId, name, maxParticipants, layoutId, defaultMinutes,
                         user.id(), now, idempotencyKey, UUID.randomUUID(), tokenHash, tokenCiphertext,
                         meetingId, meetingEndsAt);
+                repository.insertRecoveryCode(UUID.randomUUID(), roomId, recoveryCodeHash, now);
                 return new CreatedRoomResponse(roomId, name, maxParticipants, layoutId,
-                        durationHours, now, meetingId, MEETING_STATE_ACTIVE, meetingEndsAt, null, inviteToken);
+                        durationHours, now, meetingId, MEETING_STATE_ACTIVE, meetingEndsAt, null,
+                        inviteToken, recoveryCode);
             });
         } catch (DataIntegrityViolationException conflict) {
             if (idempotencyKey != null) {
@@ -385,7 +460,7 @@ public class FriendRoomService {
         String token = cipher.decrypt(room.id(), invite.tokenCiphertext());
         return new CreatedRoomResponse(room.id(), room.name(), room.maxParticipants(), room.layoutId(),
                 room.durationHours(), now, state.meetingId(), state.meetingState(),
-                state.meetingEndsAt(), state.retainUntil(), token);
+                state.meetingEndsAt(), state.retainUntil(), token, null);
     }
 
     public PreviewResponse preview(String inviteToken) {
@@ -437,12 +512,144 @@ public class FriendRoomService {
             EffectiveState state = effectiveState(room, now);
             if (state.expired()) continue;
             Integer count = state.active() ? readOccupancyReadOnly(room.id()) : 0;
+            boolean hasRecoveryCode = repository.hasActiveRecoveryCode(room.id());
             result.add(new OwnedRoomSummary(
                     room.id(), room.name(), room.maxParticipants(), room.layoutId(),
                     room.durationHours(), now, state.meetingId(), state.meetingState(),
-                    state.meetingEndsAt(), state.retainUntil(), count));
+                    state.meetingEndsAt(), state.retainUntil(), count, hasRecoveryCode));
         }
         return result;
+    }
+
+    public ReissueRecoveryCodeResponse reissueRecoveryCode(RoomPrincipal user, UUID roomId) {
+        requireEnabled();
+        requireGuest(user);
+        return transactions.execute(status -> {
+            Instant now = nowUtc();
+            FriendRoomRecord room = repository.findActiveByIdForUpdate(roomId)
+                    .orElseThrow(() -> new CustomException(ErrorCode.ROOM_NOT_FOUND));
+            if (effectiveState(room, now).expired()) {
+                throw new CustomException(ErrorCode.ROOM_NOT_FOUND);
+            }
+            if (room.ownerPlayerId() == null || !room.ownerPlayerId().equals(user.id())) {
+                throw new CustomException(ErrorCode.ACCESS_DENIED);
+            }
+            repository.revokeActiveRecoveryCodes(roomId, now);
+            String newCode = recoveryCodes.generateDisplayCode();
+            String newHash = recoveryCodes.hashRaw(newCode)
+                    .orElseThrow(() -> new IllegalStateException("Generated recovery code could not be hashed"));
+            repository.insertRecoveryCode(UUID.randomUUID(), roomId, newHash, now);
+            return new ReissueRecoveryCodeResponse(roomId, newCode, now);
+        });
+    }
+
+    public RecoveryRateLimiter.RateLimitDecision checkRecoveryRateLimit(UUID playerId, String clientIp) {
+        return recoveryRateLimiter.checkAndConsume(playerId, clientIp);
+    }
+
+    public RecoverOwnershipResponse recoverOwnership(RoomPrincipal user, RecoverOwnershipRequest request) {
+        requireEnabled();
+        requireGuest(user);
+        String operationId = normalizeOperationId(request == null ? null : request.operationId());
+        if (repository.findRecoveryOperation(user.id(), operationId).isPresent()) {
+            throw new CustomException(ErrorCode.RECOVERY_OPERATION_CONFLICT);
+        }
+        String submittedHash = recoveryCodes.hashRaw(request == null ? null : request.recoveryCode())
+                .orElseThrow(() -> new CustomException(ErrorCode.RECOVERY_CODE_INVALID));
+
+        Optional<RecoveryCodeRecord> candidate = repository.findActiveRecoveryCodeByHash(submittedHash);
+        if (candidate.isEmpty()) {
+            throw new CustomException(ErrorCode.RECOVERY_CODE_INVALID);
+        }
+        UUID roomId = candidate.get().roomId();
+
+        return transactions.execute(status -> {
+            Instant now = nowUtc();
+            FriendRoomRecord room = repository.findActiveByIdForUpdate(roomId)
+                    .orElseThrow(() -> new CustomException(ErrorCode.RECOVERY_CODE_INVALID));
+            if (repository.findRecoveryOperation(user.id(), operationId).isPresent()) {
+                throw new CustomException(ErrorCode.RECOVERY_OPERATION_CONFLICT);
+            }
+            EffectiveState state = effectiveState(room, now);
+            if (state.expired()) {
+                throw new CustomException(ErrorCode.RECOVERY_CODE_INVALID);
+            }
+            RecoveryCodeRecord activeCode = repository.findActiveRecoveryCodeByRoomIdForUpdate(roomId)
+                    .orElseThrow(() -> new CustomException(ErrorCode.RECOVERY_CODE_INVALID));
+            if (!recoveryCodes.hashesEqual(activeCode.codeHash(), submittedHash)) {
+                throw new CustomException(ErrorCode.RECOVERY_CODE_INVALID);
+            }
+            if (room.ownerPlayerId() != null && room.ownerPlayerId().equals(user.id())) {
+                throw new CustomException(ErrorCode.ALREADY_ROOM_OWNER,
+                        new AlreadyOwnerData(room.id(), room.name(), state.meetingState(), now));
+            }
+            Instant expiresAt = now.plus(recoveryOperationTtl);
+            int opInserted = repository.insertRecoveryOperation(operationId, user.id(), room.id(), now, expiresAt);
+            if (opInserted != 1) {
+                throw new CustomException(ErrorCode.RECOVERY_OPERATION_CONFLICT);
+            }
+            int marked = repository.markRecoveryCodeUsed(activeCode.id(), now);
+            if (marked != 1) {
+                throw new CustomException(ErrorCode.RECOVERY_CODE_INVALID);
+            }
+            int updatedOwner = repository.updateRoomOwner(room.id(), user.id());
+            if (updatedOwner != 1) {
+                throw new CustomException(ErrorCode.RECOVERY_CODE_INVALID);
+            }
+            String newCode = recoveryCodes.generateDisplayCode();
+            String newHash = recoveryCodes.hashRaw(newCode)
+                    .orElseThrow(() -> new IllegalStateException("Generated recovery code could not be hashed"));
+            repository.insertRecoveryCode(UUID.randomUUID(), room.id(), newHash, now);
+            return new RecoverOwnershipResponse(
+                    room.id(), room.name(), room.maxParticipants(), room.layoutId(),
+                    room.durationHours(), now, state.meetingId(), state.meetingState(),
+                    state.meetingEndsAt(), state.retainUntil(), newCode);
+        });
+    }
+
+    public RecoveryOperationStatusResponse getRecoveryOperationStatus(RoomPrincipal user, String rawOperationId) {
+        requireEnabled();
+        requireGuest(user);
+        if (rawOperationId == null || !rawOperationId.trim().matches("[A-Za-z0-9_-]{16,64}")) {
+            throw new CustomException(ErrorCode.RECOVERY_OPERATION_NOT_FOUND);
+        }
+        String operationId = rawOperationId.trim();
+        Instant now = nowUtc();
+        RecoveryOperationRecord op = repository.findRecoveryOperation(user.id(), operationId)
+                .orElseThrow(() -> new CustomException(ErrorCode.RECOVERY_OPERATION_NOT_FOUND));
+        if (!now.isBefore(op.expiresAt())) {
+            throw new CustomException(ErrorCode.RECOVERY_OPERATION_NOT_FOUND);
+        }
+        FriendRoomRecord room = repository.findActiveById(op.roomId())
+                .orElseThrow(() -> new CustomException(ErrorCode.RECOVERY_OPERATION_NOT_FOUND));
+        EffectiveState state = effectiveState(room, now);
+        if (state.expired()) {
+            throw new CustomException(ErrorCode.RECOVERY_OPERATION_NOT_FOUND);
+        }
+        if (room.ownerPlayerId() == null || !room.ownerPlayerId().equals(user.id())) {
+            throw new CustomException(ErrorCode.RECOVERY_OPERATION_NOT_FOUND);
+        }
+        return new RecoveryOperationStatusResponse(
+                op.operationId(),
+                "COMPLETED",
+                room.id(),
+                room.name(),
+                state.meetingState(),
+                state.meetingEndsAt(),
+                state.retainUntil(),
+                now
+        );
+    }
+
+    private static String normalizeOperationId(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new CustomException(ErrorCode.INVALID_INPUT_VALUE);
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.matches("[A-Za-z0-9_-]{16,64}")) {
+            throw new CustomException(ErrorCode.INVALID_INPUT_VALUE);
+        }
+        return trimmed;
     }
 
     public ExtendMeetingResponse extendMeeting(RoomPrincipal user, UUID roomId, ExtendMeetingRequest req) {
@@ -710,6 +917,7 @@ public class FriendRoomService {
                     log.warn("Failed to delete expired friend room {}", roomId, e);
                 }
             }
+            repository.deleteExpiredRecoveryOperations(now);
         } catch (DataAccessException e) {
             log.warn("Friend room lifecycle DB sweep failed", e);
         }
