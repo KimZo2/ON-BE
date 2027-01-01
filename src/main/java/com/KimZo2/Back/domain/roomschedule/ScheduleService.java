@@ -1,5 +1,6 @@
 package com.KimZo2.Back.domain.roomschedule;
 
+import com.KimZo2.Back.domain.friendroom.FriendRoomService;
 import com.KimZo2.Back.domain.guest.GuestRoom;
 import com.KimZo2.Back.domain.study.StudyService;
 import com.KimZo2.Back.domain.roomlogic.service.LogicService;
@@ -22,6 +23,7 @@ public class ScheduleService {
 
     private final RoomFunctionRepository roomFunctionRepository;
     private final GuestRoom schools;
+    private final FriendRoomService friendRooms;
     private final StudyService studies;
     private final JoinRepository joins;
     private final LogicService logic;
@@ -29,6 +31,7 @@ public class ScheduleService {
 
     @Scheduled(fixedDelay = 1000)
     public void cleanupExpiredUsers() {
+        friendRooms.processLifecycle();
         var ids = new HashSet<>(roomFunctionRepository.allRoomIds());
         // Permanent schools must also be swept after a partial loss of the active room index.
         schools.ids().forEach(id -> ids.add(id.toString()));

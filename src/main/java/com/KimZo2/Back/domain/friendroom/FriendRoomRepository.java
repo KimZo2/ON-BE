@@ -29,7 +29,9 @@ public class FriendRoomRepository {
             UUID ownerPlayerId,
             boolean status,
             Instant createdAt,
+            UUID meetingId,
             Instant meetingEndsAt,
+            Instant retainUntil,
             String idempotencyKey
     ) {
         public int durationHours() {
@@ -45,9 +47,12 @@ public class FriendRoomRepository {
             Instant createdAt
     ) {}
 
+    private record ActiveMeetingRow(UUID id, Instant endsAt) {}
+
     private static final String ROOM_SELECT = """
             SELECT r.id, r.name, r.max_participants, r.layout_id, r.default_minutes,
-                   r.owner_player_id, r.status, r.created_at, m.ends_at, r.idempotency_key
+                   r.owner_player_id, r.status, r.created_at, m.id AS meeting_id,
+                   m.ends_at, r.retain_until, r.idempotency_key
             FROM rooms r
             LEFT JOIN room_meetings m ON m.room_id = r.id AND m.ended_at IS NULL
             """;
@@ -57,6 +62,7 @@ public class FriendRoomRepository {
     private static FriendRoomRecord mapRoom(ResultSet rs) throws SQLException {
         Timestamp created = rs.getTimestamp("created_at");
         Timestamp endsAt = rs.getTimestamp("ends_at");
+        Timestamp retainUntil = rs.getTimestamp("retain_until");
         int defaultMinutes = rs.getInt("default_minutes");
         if (rs.wasNull() || defaultMinutes <= 0) defaultMinutes = 240;
         return new FriendRoomRecord(
@@ -68,7 +74,9 @@ public class FriendRoomRepository {
                 rs.getObject("owner_player_id", UUID.class),
                 rs.getBoolean("status"),
                 created == null ? null : created.toInstant(),
+                rs.getObject("meeting_id", UUID.class),
                 endsAt == null ? null : endsAt.toInstant(),
+                retainUntil == null ? null : retainUntil.toInstant(),
                 rs.getString("idempotency_key")
         );
     }
@@ -78,6 +86,38 @@ public class FriendRoomRepository {
                         WHERE r.id = ? AND r.access_mode = ? AND r.status = true
                         """, ROOM_MAPPER, roomId, ACCESS_MODE_FRIEND_INVITE)
                 .stream().findFirst();
+    }
+
+    public Optional<FriendRoomRecord> findActiveByIdForUpdate(UUID roomId) {
+        Optional<FriendRoomRecord> base = db.query("""
+                        SELECT r.id, r.name, r.max_participants, r.layout_id, r.default_minutes,
+                               r.owner_player_id, r.status, r.created_at,
+                               CAST(NULL AS uuid) AS meeting_id,
+                               CAST(NULL AS timestamptz) AS ends_at,
+                               r.retain_until, r.idempotency_key
+                        FROM rooms r
+                        WHERE r.id = ? AND r.access_mode = ? AND r.status = true
+                        FOR UPDATE
+                        """, ROOM_MAPPER, roomId, ACCESS_MODE_FRIEND_INVITE)
+                .stream().findFirst();
+        if (base.isEmpty()) return Optional.empty();
+        FriendRoomRecord room = base.get();
+        Optional<ActiveMeetingRow> meeting = db.query("""
+                        SELECT id, ends_at
+                        FROM room_meetings
+                        WHERE room_id = ? AND ended_at IS NULL
+                        FOR UPDATE
+                        """, (rs, rowNum) -> new ActiveMeetingRow(
+                        rs.getObject("id", UUID.class),
+                        rs.getTimestamp("ends_at").toInstant()
+                ), roomId).stream().findFirst();
+        if (meeting.isEmpty()) return base;
+        ActiveMeetingRow m = meeting.get();
+        return Optional.of(new FriendRoomRecord(
+                room.id(), room.name(), room.maxParticipants(), room.layoutId(), room.defaultMinutes(),
+                room.ownerPlayerId(), room.status(), room.createdAt(), m.id(), m.endsAt(),
+                room.retainUntil(), room.idempotencyKey()
+        ));
     }
 
     public Optional<FriendRoomRecord> findByOwnerAndIdempotencyKey(UUID ownerId, String idempotencyKey) {
@@ -91,7 +131,8 @@ public class FriendRoomRepository {
     public Optional<FriendRoomRecord> findActiveByTokenHash(String tokenHash) {
         return db.query("""
                         SELECT r.id, r.name, r.max_participants, r.layout_id, r.default_minutes,
-                               r.owner_player_id, r.status, r.created_at, m.ends_at, r.idempotency_key
+                               r.owner_player_id, r.status, r.created_at, m.id AS meeting_id,
+                               m.ends_at, r.retain_until, r.idempotency_key
                         FROM room_invites i
                         JOIN rooms r ON r.id = i.room_id
                         LEFT JOIN room_meetings m ON m.room_id = r.id AND m.ended_at IS NULL
@@ -122,6 +163,31 @@ public class FriendRoomRepository {
                         """, ROOM_MAPPER, ownerId, ACCESS_MODE_FRIEND_INVITE);
     }
 
+    public List<UUID> findRoomIdsWithEndedMeetings(Instant now) {
+        return db.query("""
+                        SELECT m.room_id
+                        FROM room_meetings m
+                        JOIN rooms r ON r.id = m.room_id
+                        WHERE m.ended_at IS NULL AND m.ends_at <= ?
+                          AND r.access_mode = ? AND r.status = true
+                        """, (rs, rowNum) -> rs.getObject("room_id", UUID.class),
+                Timestamp.from(now), ACCESS_MODE_FRIEND_INVITE);
+    }
+
+    public List<UUID> findExpiredRetainedRoomIds(Instant now) {
+        return db.query("""
+                        SELECT r.id
+                        FROM rooms r
+                        WHERE r.access_mode = ? AND r.status = true
+                          AND r.retain_until IS NOT NULL AND r.retain_until <= ?
+                          AND NOT EXISTS (
+                              SELECT 1 FROM room_meetings m
+                              WHERE m.room_id = r.id AND m.ended_at IS NULL
+                          )
+                        """, (rs, rowNum) -> rs.getObject("id", UUID.class),
+                ACCESS_MODE_FRIEND_INVITE, Timestamp.from(now));
+    }
+
     public void insertFriendRoom(UUID roomId, String name, int maxParticipants, String layoutId,
                                  int defaultMinutes, UUID ownerPlayerId, Instant now, String idempotencyKey,
                                  UUID inviteId, String tokenHash, String tokenCiphertext,
@@ -143,5 +209,63 @@ public class FriendRoomRepository {
                 INSERT INTO room_meetings (id, room_id, started_at, ends_at)
                 VALUES (?, ?, ?, ?)
                 """, meetingId, roomId, tsNow, tsEnds);
+    }
+
+    public int extendMeeting(UUID meetingId, Instant expectedEndsAt, Instant newEndsAt) {
+        return db.update("""
+                UPDATE room_meetings
+                SET ends_at = ?
+                WHERE id = ? AND ended_at IS NULL AND ends_at = ?
+                """, Timestamp.from(newEndsAt), meetingId, Timestamp.from(expectedEndsAt));
+    }
+
+    public int closeMeeting(UUID meetingId, Instant endedAt) {
+        return db.update("""
+                UPDATE room_meetings
+                SET ended_at = ?
+                WHERE id = ? AND ended_at IS NULL
+                """, Timestamp.from(endedAt), meetingId);
+    }
+
+    public void updateRetainUntil(UUID roomId, Instant retainUntil) {
+        db.update("""
+                UPDATE rooms
+                SET retain_until = ?
+                WHERE id = ? AND access_mode = ?
+                """, retainUntil == null ? null : Timestamp.from(retainUntil), roomId, ACCESS_MODE_FRIEND_INVITE);
+    }
+
+    public void insertMeeting(UUID meetingId, UUID roomId, Instant startedAt, Instant endsAt) {
+        db.update("""
+                INSERT INTO room_meetings (id, room_id, started_at, ends_at)
+                VALUES (?, ?, ?, ?)
+                """, meetingId, roomId, Timestamp.from(startedAt), Timestamp.from(endsAt));
+    }
+
+    public int deleteFriendRoom(UUID roomId) {
+        return db.update("""
+                DELETE FROM rooms
+                WHERE id = ? AND access_mode = ?
+                """, roomId, ACCESS_MODE_FRIEND_INVITE);
+    }
+
+    public boolean isMeetingActive(UUID roomId, UUID meetingId) {
+        Integer count = db.queryForObject("""
+                SELECT COUNT(*)
+                FROM room_meetings m
+                JOIN rooms r ON r.id = m.room_id
+                WHERE m.id = ? AND m.room_id = ? AND m.ended_at IS NULL
+                  AND r.access_mode = ? AND r.status = true
+                """, Integer.class, meetingId, roomId, ACCESS_MODE_FRIEND_INVITE);
+        return count != null && count > 0;
+    }
+
+    public Optional<Instant> findMeetingEndedAt(UUID roomId, UUID meetingId) {
+        return db.query("""
+                SELECT m.ended_at
+                FROM room_meetings m
+                WHERE m.id = ? AND m.room_id = ? AND m.ended_at IS NOT NULL
+                """, (rs, rowNum) -> rs.getTimestamp("ended_at").toInstant(), meetingId, roomId)
+                .stream().findFirst();
     }
 }

@@ -58,6 +58,9 @@ public enum ErrorCode {
     ROOM_NOT_FOUND(HttpStatus.NOT_FOUND, "ROOM_005", "존재하지 않는 방입니다."),
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "ROOM_006", "동일한 요청 키로 다른 방 설정이 요청되었습니다."),
     INVITE_INVALID(HttpStatus.NOT_FOUND, "INVITE_INVALID", "유효하지 않은 초대입니다."),
+    MEETING_ALREADY_EXTENDED(HttpStatus.CONFLICT, "MEETING_ALREADY_EXTENDED", "이미 연장된 모임입니다."),
+    MEETING_EXTEND_TOO_EARLY(HttpStatus.CONFLICT, "MEETING_EXTEND_TOO_EARLY", "종료 30분 전부터 연장할 수 있습니다."),
+    MEETING_ENDED(HttpStatus.CONFLICT, "MEETING_ENDED", "이미 종료된 모임입니다."),
 
     // participation / websocket exception
     ROOM_NOT_FOUND_OR_EXPIRED(HttpStatus.NOT_FOUND, "JOIN_001", "방을 찾을 수 없거나 이미 만료된 방입니다."),

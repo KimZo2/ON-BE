@@ -77,9 +77,13 @@ public class StudyService {
         long now = clock.millis();
         retireOtherRoom(room, user.id(), now);
         var active = rooms.computeIfAbsent(room, ignored -> new StudyRoom(resolveLayout(room)));
+        UUID sessionMeetingId = connections.meetingIdOf(session);
         var player = active.participants.computeIfAbsent(user.id(),
-                ignored -> restore(user.id(), session, now));
+                ignored -> restore(user.id(), session, sessionMeetingId, now));
         if (!session.equals(player.session)) return null;
+        if (sessionMeetingId != null && player.meetingId == null) {
+            player.meetingId = sessionMeetingId;
+        }
 
         publishExpirations(room, active, now);
         UUID request = requestId(cmd.requestId());
@@ -106,11 +110,12 @@ public class StudyService {
         return reply(room, active, user.id(), cmd.requestId(), code, now);
     }
 
-    private Participant restore(UUID user, String session, long now) {
+    private Participant restore(UUID user, String session, UUID meetingId, long now) {
         // A new process starts with empty seats. A persisted start marker is never elapsed time.
         store.discardRunning(user);
         var day = StudyRoom.day(now);
         var player = new Participant(session, day, store.today(user, day));
+        player.meetingId = meetingId;
         player.settingsVersion = store.version();
         return player;
     }
@@ -181,6 +186,10 @@ public class StudyService {
     }
 
     public synchronized void joined(UUID room, UUID user, String session, JoinResult result) {
+        joined(room, user, session, result, null);
+    }
+
+    public synchronized void joined(UUID room, UUID user, String session, JoinResult result, UUID meetingId) {
         for (var departure : result.departures()) {
             var previous = rooms.get(departure.roomId());
             if (previous == null) continue;
@@ -194,13 +203,15 @@ public class StudyService {
         var p = active.participants.get(user);
         if (p == null) return;
         long now = clock.millis();
-        if (result.status() == JoinResult.JoinStatus.OK) {
+        if (result.status() == JoinResult.JoinStatus.OK
+                || (meetingId != null && !meetingId.equals(p.meetingId))) {
             remove(room, active, user, now, false);
             return;
         }
         if (!session.equals(p.session)) {
             if (p.session == null && p.state == State.FOCUS) p.startFocus(user, p.seat, now, store);
             p.session = session;
+            if (meetingId != null) p.meetingId = meetingId;
             publish(room, active, now);
         }
     }
@@ -231,6 +242,33 @@ public class StudyService {
         for (var departure : result.departures()) {
             var active = rooms.get(departure.roomId());
             if (active != null) remove(departure.roomId(), active, UUID.fromString(departure.userId()), now, settle);
+        }
+    }
+
+    public synchronized void endRoom(UUID roomId, long settleAtMs) {
+        endRoom(roomId, null, settleAtMs);
+    }
+
+    public synchronized void endRoom(UUID roomId, UUID meetingId, long settleAtMs) {
+        var active = rooms.get(roomId);
+        if (active == null) return;
+        for (var entry : List.copyOf(active.participants.entrySet())) {
+            UUID userId = entry.getKey();
+            Participant p = entry.getValue();
+            if (meetingId != null && p.meetingId != null && !meetingId.equals(p.meetingId)) {
+                continue;
+            }
+            p.suspend(userId, settleAtMs);
+            p.free();
+            try {
+                p.flushStop(store);
+                active.participants.remove(userId);
+            } catch (DataAccessException failure) {
+                log.warn("Study settlement deferred when ending room {} for user {}", roomId, userId, failure);
+            }
+        }
+        if (active.participants.isEmpty()) {
+            rooms.remove(roomId);
         }
     }
 

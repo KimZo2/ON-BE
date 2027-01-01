@@ -2,6 +2,7 @@ package com.KimZo2.Back.domain.roomparticipation.service;
 
 import com.KimZo2.Back.domain.friendroom.FriendRoomRepository.FriendRoomRecord;
 import com.KimZo2.Back.domain.friendroom.FriendRoomService;
+import com.KimZo2.Back.domain.friendroom.FriendRoomService.CommitJoinResult;
 import com.KimZo2.Back.domain.friendroom.FriendRoomService.JoinAuthResult;
 import com.KimZo2.Back.domain.guest.GuestRoom;
 import com.KimZo2.Back.domain.study.SchoolDesks;
@@ -51,7 +52,18 @@ public class ParticipationService {
     private final SocketRegistry sockets;
     private final SimpMessagingTemplate messages;
 
-    private record JoinMeta(String name, String roomKind, String layoutId, Integer maxParticipants, Instant meetingEndsAt) {}
+    private record JoinMeta(
+            String name,
+            String roomKind,
+            String layoutId,
+            Integer maxParticipants,
+            Instant meetingEndsAt,
+            Instant serverNow,
+            UUID meetingId,
+            String meetingState,
+            Instant retainUntil,
+            Integer durationHours
+    ) {}
 
     public RoomEnterResponseDTO joinRoom(UUID roomId, RoomPrincipal user, String sessionId, String password) {
         return joinRoom(roomId, user, sessionId, password, null);
@@ -90,24 +102,97 @@ public class ParticipationService {
                         result = new JoinResult(JoinStatus.ERROR, 0);
                     }
                 } else {
-                    JoinAuthResult auth = friendRooms.authorizeJoin(roomId, user, inviteToken, now);
-                    result = switch (auth.decision()) {
-                        case ALLOWED, ALLOWED_RETURNING -> {
-                            FriendRoomRecord friendRoom = auth.room();
-                            meta = new JoinMeta(friendRoom.name(), FriendRoomService.ROOM_KIND_FRIEND_SOLO,
-                                    friendRoom.layoutId(), friendRoom.maxParticipants(), friendRoom.meetingEndsAt());
-                            if (!sockets.isOpen(sessionId)) {
-                                yield new JoinResult(JoinStatus.ERROR, 0);
-                            }
-                            boolean returningOnly = auth.decision() == JoinAuthResult.Decision.ALLOWED_RETURNING;
-                            attemptId = UUID.randomUUID().toString();
-                            connections.beginJoin(user.id());
-                            joinStarted = true;
-                            yield joins.join(roomId, user, sessionId, now, previousRoom, returningOnly, attemptId);
+                    result = new JoinResult(JoinStatus.ERROR, 0);
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        JoinAuthResult auth = friendRooms.authorizeJoin(roomId, user, inviteToken, now);
+                        if (auth.decision() == JoinAuthResult.Decision.INVALID_INVITE) {
+                            result = new JoinResult(JoinStatus.INVALID_INVITE, 0);
+                            break;
                         }
-                        case INVALID_INVITE -> new JoinResult(JoinStatus.INVALID_INVITE, 0);
-                        case NOT_FRIEND_ROOM, CLOSED_OR_NOT_FOUND -> new JoinResult(JoinStatus.CLOSED_OR_NOT_FOUND, 0);
-                    };
+                        if (auth.decision() == JoinAuthResult.Decision.NOT_FRIEND_ROOM
+                                || auth.decision() == JoinAuthResult.Decision.CLOSED_OR_NOT_FOUND) {
+                            result = new JoinResult(JoinStatus.CLOSED_OR_NOT_FOUND, 0);
+                            break;
+                        }
+                        if (!sockets.isOpen(sessionId)) {
+                            result = new JoinResult(JoinStatus.ERROR, 0);
+                            break;
+                        }
+                        boolean returningOnly = auth.decision() == JoinAuthResult.Decision.ALLOWED_RETURNING;
+                        attemptId = UUID.randomUUID().toString();
+                        connections.beginJoin(user.id());
+                        joinStarted = true;
+                        JoinResult redisResult = joins.join(roomId, user, sessionId, now, previousRoom, returningOnly, attemptId);
+                        boolean redisAccepted = redisResult.status() == JoinStatus.OK
+                                || redisResult.status() == JoinStatus.ALREADY;
+                        if (!redisAccepted) {
+                            result = redisResult;
+                            break;
+                        }
+                        if (!sockets.isOpen(sessionId)) {
+                            abortFriendJoin(roomId, user.id(), previousRoom, attemptId, now);
+                            result = new JoinResult(JoinStatus.ERROR, 0);
+                            break;
+                        }
+                        CommitJoinResult committed;
+                        try {
+                            committed = friendRooms.commitJoin(roomId, user, inviteToken, returningOnly, auth.meetingId());
+                        } catch (DataAccessException dbError) {
+                            abortFriendJoin(roomId, user.id(), previousRoom, attemptId, now);
+                            log.warn("Friend room DB commit failed for {}", roomId, dbError);
+                            result = new JoinResult(JoinStatus.ERROR, 0);
+                            break;
+                        }
+                        if (committed.accepted()) {
+                            UUID activeRedisMeeting = friendRooms.currentRedisMeetingId(roomId);
+                            if (activeRedisMeeting != null && !activeRedisMeeting.equals(committed.meetingId())) {
+                                boolean aborted = abortFriendJoin(roomId, user.id(), previousRoom, attemptId, now);
+                                friendRooms.cleanupEndedMeetingLocally(roomId, activeRedisMeeting, now);
+                                if (!aborted || attempt == 1) {
+                                    result = new JoinResult(JoinStatus.ERROR, 0);
+                                    break;
+                                }
+                                connections.endJoin(user.id());
+                                joinStarted = false;
+                                attemptId = null;
+                                now = clock.millis();
+                                continue;
+                            }
+                            friendRooms.stampMeetingIdSafely(roomId, committed.meetingId());
+                            FriendRoomRecord committedRoom = committed.room();
+                            meta = new JoinMeta(
+                                    committedRoom.name(),
+                                    FriendRoomService.ROOM_KIND_FRIEND_SOLO,
+                                    committedRoom.layoutId(),
+                                    committedRoom.maxParticipants(),
+                                    committed.meetingEndsAt(),
+                                    committed.serverNow(),
+                                    committed.meetingId(),
+                                    FriendRoomService.MEETING_STATE_ACTIVE,
+                                    null,
+                                    committedRoom.durationHours()
+                            );
+                            result = redisResult;
+                            break;
+                        }
+
+                        boolean aborted = abortFriendJoin(roomId, user.id(), previousRoom, attemptId, now);
+                        if (committed.endedMeeting() != null) {
+                            friendRooms.finalizeEndedMeeting(committed.endedMeeting());
+                        } else if (committed.staleMeetingId() != null) {
+                            friendRooms.cleanupEndedMeetingLocally(roomId, committed.staleMeetingId(), now);
+                        }
+                        if (committed.retryJoin() && aborted && attempt == 0) {
+                            connections.endJoin(user.id());
+                            joinStarted = false;
+                            attemptId = null;
+                            now = clock.millis();
+                            continue;
+                        }
+                        result = new JoinResult(
+                                committed.failureStatus() != null ? committed.failureStatus() : JoinStatus.ERROR, 0);
+                        break;
+                    }
                 }
             } else if (!memberAllowed(roomId, password)) {
                 result = new JoinResult(JoinStatus.CLOSED_OR_NOT_FOUND, 0);
@@ -138,13 +223,15 @@ public class ParticipationService {
         var response = accepted && meta != null
                 ? new RoomEnterResponseDTO(roomId, result.status().name(), user.getName(), user.nickname(),
                         user.avatar(), result.count(), meta.name(), meta.roomKind(), meta.layoutId(),
-                        meta.maxParticipants(), meta.meetingEndsAt())
+                        meta.maxParticipants(), meta.meetingEndsAt(), meta.serverNow(), meta.meetingId(),
+                        meta.meetingState(), meta.retainUntil(), meta.durationHours())
                 : new RoomEnterResponseDTO(roomId, result.status().name(), user.getName(),
                         user.nickname(), user.avatar(), result.count());
 
         if (accepted) {
-            connections.bind(sessionId, roomId, user);
-            if (user.guest()) studies.joined(roomId, user.id(), sessionId, result);
+            UUID joinedMeetingId = meta == null ? null : meta.meetingId();
+            connections.bind(sessionId, roomId, user, joinedMeetingId);
+            if (user.guest()) studies.joined(roomId, user.id(), sessionId, result, joinedMeetingId);
             String old = result.previousSession();
             if (old != null && !old.equals(sessionId) && connections.bound(old, result.previousRoom(), user.id())) {
                 sockets.close(old, "Room opened in another connection");
@@ -184,6 +271,17 @@ public class ParticipationService {
                 .map(room -> passwords.matches(password, room.getPassword())).orElse(false);
     }
 
+    private boolean abortFriendJoin(UUID roomId, UUID userId, UUID previousRoom, String attemptId, long now) {
+        try {
+            joins.abortJoin(roomId, userId, attemptId, now);
+            return true;
+        } catch (DataAccessException e) {
+            connections.recordPendingAbort(userId, roomId, previousRoom, attemptId);
+            log.warn("Deferred Redis abort after friend room join rejection for room {}", roomId, e);
+            return false;
+        }
+    }
+
     private JoinMeta schoolMeta(UUID roomId) {
         Room room = rooms.findById(roomId).orElse(null);
         return new JoinMeta(
@@ -191,7 +289,7 @@ public class ParticipationService {
                 ROOM_KIND_PUBLIC_SCHOOL,
                 SchoolDesks.LAYOUT_ID,
                 room == null ? 40 : room.getMaxParticipants(),
-                null
+                null, null, null, null, null, null
         );
     }
 
@@ -202,7 +300,7 @@ public class ParticipationService {
                 ROOM_KIND_LEGACY_MEMBER,
                 null,
                 room == null ? null : room.getMaxParticipants(),
-                null
+                null, null, null, null, null, null
         );
     }
 
