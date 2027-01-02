@@ -16,6 +16,7 @@ local function release(room, user)
     if owner then redis.call('DEL', presence(room, user, owner)) end
     redis.call('ZREM', key .. ':grace', user)
     redis.call('ZREM', key .. ':seen', user)
+    redis.call('SREM', key .. ':seated', user)
     redis.call('HDEL', key .. ':moveBudget', user, user .. ':jump')
     for _, suffix in ipairs({':pos', ':sessions', ':nicknames'}) do
         redis.call('HDEL', key .. suffix, user)
@@ -99,6 +100,11 @@ if op == 'ABORT' then
             if undo.pos then
                 redis.call('HSET', prevMeta .. ':pos', uid, undo.pos)
             end
+            if undo.seated then
+                redis.call('SADD', prevMeta .. ':seated', uid)
+            else
+                redis.call('SREM', prevMeta .. ':seated', uid)
+            end
             redis.call('SET', currentRoom(uid), prevRoom, 'EX', roomTtl)
             redis.call('HSET', prevMeta, 'roomCurrentPersonCnt', redis.call('SCARD', prevMembers))
             redis.call('ZADD', 'rooms:hot', now, prevRoom)
@@ -123,8 +129,8 @@ if op == 'LEAVE' or op == 'DISCONNECT' then
         redis.call('DEL', presence(rid, uid, sid))
         redis.call('ZADD', meta .. ':grace', math.min(now + 60000, tonumber(ARGV[7]) - 1), uid)
         local pos = readPosition(meta, uid)
-        if pos and (pos.isMoving or pos.jumping) then
-            pos.isMoving, pos.jumping = false, false
+        if pos then
+            pos.isMoving, pos.jumping, pos.grace = false, false, true
             savePosition(meta, pos)
             result.position = pos
         end
@@ -157,6 +163,9 @@ if size ~= active + redis.call('ZCARD', meta .. ':grace')
             if redis.call('SISMEMBER', members, user) == 0 then release(rid, user) end
         end
     end
+    for _, user in ipairs(redis.call('SMEMBERS', meta .. ':seated')) do
+        if redis.call('SISMEMBER', members, user) == 0 then redis.call('SREM', meta .. ':seated', user) end
+    end
     redis.call('HSET', meta, 'roomCurrentPersonCnt', redis.call('SCARD', members))
 end
 
@@ -172,6 +181,9 @@ if op == 'SWEEP' then
         for _, user in ipairs(redis.call('SMEMBERS', members)) do
             if redis.call('GET', currentRoom(user)) ~= rid then release(rid, user) end
         end
+    end
+    for _, user in ipairs(redis.call('SMEMBERS', meta .. ':seated')) do
+        if redis.call('SISMEMBER', members, user) == 0 then redis.call('SREM', meta .. ':seated', user) end
     end
     return cjson.encode(result)
 end
@@ -205,12 +217,14 @@ if attemptId ~= '' then
         local prevGrace = redis.call('ZSCORE', prevMeta .. ':grace', uid)
         local prevNickname = redis.call('HGET', prevMeta .. ':nicknames', uid)
         local prevPos = redis.call('HGET', prevMeta .. ':pos', uid)
+        local prevSeated = redis.call('SISMEMBER', prevMeta .. ':seated', uid) == 1
         local undo = {
             roomId = previous,
             session = prevSession or nil,
             grace = prevGrace or nil,
             nickname = prevNickname or nil,
-            pos = prevPos or nil
+            pos = prevPos or nil,
+            seated = prevSeated
         }
         redis.call('SET', joinUndoKey(attemptId), cjson.encode(undo), 'EX', attemptTtl)
     end
@@ -239,15 +253,48 @@ result.status = already and 'ALREADY' or 'OK'
 result.count = redis.call('SCARD', members)
 redis.call('HSET', meta, 'roomCurrentPersonCnt', result.count)
 
+if not already then
+    redis.call('SREM', meta .. ':seated', uid)
+end
 local pos = already and readPosition(meta, uid)
 if not pos and guest then
     local sx = tonumber(redis.call('HGET', meta, 'spawnX')) or 2200
     local sy = tonumber(redis.call('HGET', meta, 'spawnY')) or 536
     local sdir = redis.call('HGET', meta, 'spawnDir') or 'down'
-    pos = {userId=uid, x=sx, y=sy, direction=sdir, seq=0}
+    local liveTtlMs = (liveTtl or 120) * 1000
+    local blockers = {}
+    for _, otherUid in ipairs(redis.call('SMEMBERS', members)) do
+        if otherUid ~= uid and isBlockingParticipant(meta, otherUid, now, liveTtlMs) then
+            local otherPos = readPosition(meta, otherUid)
+            if otherPos and otherPos.x and otherPos.y then
+                table.insert(blockers, {otherPos.x, otherPos.y})
+            end
+        end
+    end
+    local spawnOffsets = {
+        {0, 0}, {40, 0}, {-40, 0}, {0, 24}, {0, -24},
+        {40, 24}, {-40, 24}, {40, -24}, {-40, -24},
+        {0, 48}, {0, -48}, {40, 48}, {-40, 48}
+    }
+    local chosenX, chosenY = sx, sy
+    for _, offset in ipairs(spawnOffsets) do
+        local cx, cy = sx + offset[1], sy + offset[2]
+        local free = true
+        for _, blocker in ipairs(blockers) do
+            if ellipseDistSq(cx, cy, blocker[1], blocker[2]) < 1 - COLLISION_EPS then
+                free = false
+                break
+            end
+        end
+        if free then
+            chosenX, chosenY = cx, cy
+            break
+        end
+    end
+    pos = {userId=uid, x=chosenX, y=chosenY, direction=sdir, seq=0, grace=false}
 end
 if pos then
-    pos.nickname, pos.avatar = ARGV[9], tonumber(ARGV[11])
+    pos.nickname, pos.avatar, pos.grace = ARGV[9], tonumber(ARGV[11]), false
     if old ~= sid then
         pos.isMoving, pos.jumping = false, false
         redis.call('HDEL', meta .. ':moveBudget', uid, uid .. ':jump')

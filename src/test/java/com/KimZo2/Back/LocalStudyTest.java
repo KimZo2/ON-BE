@@ -81,7 +81,7 @@ class LocalStudyTest extends LocalRoomFixture {
         send(a, other, "SYNC", UUID.randomUUID(), Map.of());
         assertThat(a.privateQueue().poll(150, TimeUnit.MILLISECONDS)).isNull();
         move(a, room);
-        move(b, room);
+        move(b, room, 1843.52 + 40, 284);
         UUID ra = UUID.randomUUID(), rb = UUID.randomUUID();
         send(a, room, "SIT", ra, Map.of("seatId", 1));
         send(b, room, "SIT", rb, Map.of("seatId", 1));

@@ -46,8 +46,10 @@ public class LogicController {
         if (!principal.guest()) return logicService.updatePosition(roomId, principal, sessionId, cmd);
         synchronized (studies) {
             if (studies.seated(roomId, principal.id())) {
-                return new MoveAck(roomId, false, LogicCode.SEATED, 0, System.currentTimeMillis(), 0);
+                return new MoveAck(roomId, false, LogicCode.SEATED, 0, System.currentTimeMillis(), 0,
+                        cmd == null ? null : cmd.seq(), null, null);
             }
+            studies.ensureSeatedSynced(roomId);
             return logicService.updatePosition(roomId, principal, sessionId, cmd);
         }
     }

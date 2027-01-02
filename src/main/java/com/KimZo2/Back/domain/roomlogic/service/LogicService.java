@@ -52,9 +52,20 @@ public class LogicService {
 
     public MoveAck updatePosition(UUID roomId, RoomPrincipal user, String sessionId, MoveCommand cmd) {
         long now = System.currentTimeMillis();
-        if (!inBounds(roomId, user.guest(), cmd)) return new MoveAck(roomId, false, LogicCode.OUT_OF_BOUNDS, 0, now, 0);
+        Long requestedSeq = cmd == null ? null : cmd.seq();
+        if (!inBounds(roomId, user.guest(), cmd)) {
+            return new MoveAck(roomId, false, LogicCode.OUT_OF_BOUNDS, 0, now, 0, requestedSeq, null, null);
+        }
         var result = positions.move(roomId, user, sessionId, cmd, now);
-        if (result.status() != LogicCode.OK) return new MoveAck(roomId, false, result.status(), result.seq(), now, 0);
+        if (result.status() == LogicCode.COLLISION) {
+            var pos = result.position();
+            return new MoveAck(roomId, false, LogicCode.COLLISION, result.seq(), now,
+                    pos == null ? 0 : pos.version(), requestedSeq,
+                    pos == null ? null : pos.x(), pos == null ? null : pos.y());
+        }
+        if (result.status() != LogicCode.OK) {
+            return new MoveAck(roomId, false, result.status(), result.seq(), now, 0, requestedSeq, null, null);
+        }
         var pos = result.position();
         // Both takeoff and landing must be visible even when two jumps occur within one batch.
         if (!pos.isMoving() || result.jumpChanged()) {
@@ -66,7 +77,7 @@ public class LogicService {
                 return changes;
             });
         }
-        return new MoveAck(roomId, true, LogicCode.OK, pos.seq(), now, pos.version());
+        return new MoveAck(roomId, true, LogicCode.OK, pos.seq(), now, pos.version(), requestedSeq, null, null);
     }
 
     public Snapshot loadSnapshot(UUID roomId, UUID userId, String sessionId) {

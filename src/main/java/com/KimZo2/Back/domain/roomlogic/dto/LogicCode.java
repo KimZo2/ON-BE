@@ -10,5 +10,6 @@ public enum LogicCode {
     OUT_OF_BOUNDS,
     STALE,
     SEATED,
+    COLLISION,
     ERROR
 }

@@ -89,16 +89,26 @@ class LocalSchoolCapacityTest extends LocalRoomFixture {
                 listen(client.session(), "/user/queue/move-ack"),
                 listen(client.session(), "/user/queue/pos-snapshot"))));
         for (var listener : listeners) listener.client().session().send("/app/room/" + listener.room() + "/sync", Map.of());
+        Map<UUID, double[]> origins = new HashMap<>();
         for (var listener : listeners) {
             var snapshot = receive(listener.snapshots());
             int count = Collections.frequency(admitted.values(), listener.room()) + baseline.get(listener.room());
             assertThat(snapshot.path("positions").size()).isEqualTo(count);
+            for (var pos : snapshot.path("positions")) {
+                if (listener.client().guest().id().toString().equals(pos.path("userId").asText())) {
+                    origins.put(listener.client().guest().id(),
+                            new double[]{pos.path("x").asDouble(), pos.path("y").asDouble()});
+                    break;
+                }
+            }
         }
         long startNs = System.nanoTime();
         for (int seq = 1; seq <= 10; seq++) {
             for (var listener : listeners) {
+                double[] origin = origins.get(listener.client().guest().id());
                 listener.client().session().send("/app/room/" + listener.room() + "/move",
-                        Map.of("x", 2200 + seq, "y", 536, "seq", seq, "direction", "right",
+                        Map.of("x", origin[0], "y", origin[1], "seq", seq,
+                                "direction", seq % 2 == 0 ? "left" : "right",
                                 "isMoving", seq < 10, "jumping", false));
             }
             if (seq < 10) TimeUnit.MILLISECONDS.sleep(100);
