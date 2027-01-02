@@ -434,12 +434,12 @@ class LocalFriendRoomTest extends LocalRoomFixture {
                 "direction", "right", "isMoving", false, "jumping", false));
         assertThat(receive(oMove).path("code").asText()).isEqualTo("OUT_OF_BOUNDS");
 
-        // Move both users to seat 1 access point
+        // Move both users within seat 1 access range without overlapping each other
         oSock.send("/app/room/" + created.roomId() + "/move", Map.of("x", seat1.accessX(), "y", seat1.accessY(), "seq", 1,
                 "direction", "up", "isMoving", false, "jumping", false));
         assertThat(receive(oMove).path("ok").asBoolean()).isTrue();
         var sMove = listen(secondSock, "/user/queue/move-ack");
-        secondSock.send("/app/room/" + created.roomId() + "/move", Map.of("x", seat1.accessX(), "y", seat1.accessY(), "seq", 1,
+        secondSock.send("/app/room/" + created.roomId() + "/move", Map.of("x", seat1.accessX() + 40, "y", seat1.accessY(), "seq", 1,
                 "direction", "up", "isMoving", false, "jumping", false));
         assertThat(receive(sMove).path("ok").asBoolean()).isTrue();
 

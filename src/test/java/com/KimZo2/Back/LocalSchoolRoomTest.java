@@ -71,6 +71,10 @@ class LocalSchoolRoomTest extends LocalRoomFixture {
         var departures = listen(observer, topic + "/leave");
         var observerSync = listen(observer, "/user/queue/pos-snapshot");
         sync(observer, room, observerSync);
+        var observerAcks = listen(observer, "/user/queue/move-ack");
+        observer.send(app + "/move", Map.of("x", 2200, "y", 620, "seq", 1, "direction", "down", "isMoving", false, "jumping", false));
+        assertThat(receive(observerAcks).path("ok").asBoolean()).isTrue();
+        receive(updates);
         var first = connect(guest, null);
         join(first, room, listen(first, "/user/queue/join"));
         var initial = position(receive(updates), "updates", guest.id());
@@ -111,10 +115,13 @@ class LocalSchoolRoomTest extends LocalRoomFixture {
 
         first.disconnect();
         await().until(() -> !redis.opsForHash().hasKey(KeyFactory.roomSessions(room), guest.id().toString()));
+        var gracePos = position(receive(updates), "updates", guest.id());
+        assertThat(gracePos.path("grace").asBoolean()).isTrue();
         assertThat(departures).isEmpty();
         var next = connect(guest, null);
         assertThat(join(next, room, listen(next, "/user/queue/join")).path("message").asText()).isEqualTo("ALREADY");
         var restored = position(receive(updates), "updates", guest.id());
+        assertThat(restored.path("grace").asBoolean()).isFalse();
         assertThat(restored.path("version").asLong()).isGreaterThan(stop.path("version").asLong());
         assertThat(restored.path("seq").asLong()).isEqualTo(62);
         assertThat(restored.path("x").asInt()).isEqualTo(1130);

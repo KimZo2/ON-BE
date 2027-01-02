@@ -125,7 +125,7 @@ public class RedisScriptConfig {
                 redis.call('del', KEYS[4]) -- room seen users
                 redis.call('DEL', KEYS[8]) -- nicknames
                 redis.call('DEL', KEYS[9]) -- notify
-                redis.call('DEL', KEYS[10], KEYS[1] .. ':grace', KEYS[1] .. ':moveBudget')
+                redis.call('DEL', KEYS[10], KEYS[1] .. ':grace', KEYS[1] .. ':moveBudget', KEYS[1] .. ':seated')
 
                 -- Remove room from sorted sets
                 redis.call('SREM', KEYS[5], ARGV[1]) -- rooms:active_list
@@ -181,6 +181,7 @@ public class RedisScriptConfig {
                     meta .. ':sessions',
                     meta .. ':grace',
                     meta .. ':moveBudget',
+                    meta .. ':seated',
                     'rooms:notify:' .. rid
                 )
                 redis.call('SREM', 'rooms:active_list', rid)

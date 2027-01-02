@@ -51,6 +51,7 @@ public class StudyService {
     // The simple broker has one application owner. Membership, move and study commands
     // share this monitor so a concurrent switch or move cannot invalidate a seat claim.
     private final Map<UUID, StudyRoom> rooms = new HashMap<>();
+    private final Set<UUID> dirtySeatedRooms = new HashSet<>();
     private static final int REQUEST_HISTORY = 128;
     private static final DefaultRedisScript<List> MEMBERSHIP = new DefaultRedisScript<>("""
             local room = KEYS[1]
@@ -103,7 +104,9 @@ public class StudyService {
         player.processed.put(request, new StudyRoom.Processed(cmd, code, player.settingsVersion));
         if (player.processed.size() > REQUEST_HISTORY) player.processed.remove(player.processed.keySet().iterator().next());
         if ("OK".equals(code)) {
+            syncSeated(room, user.id(), isSeatedState(player));
             var expired = active.expireSeats(now);
+            expired.forEach(id -> syncSeated(room, id, isSeatedState(active.participants.get(id))));
             publish(room, active, now);
             expired.stream().filter(id -> !id.equals(user.id())).forEach(id -> notifyPlayer(room, active, id, now));
         }
@@ -199,9 +202,15 @@ public class StudyService {
         }
         retireOtherRoom(room, user, clock.millis());
         var active = rooms.get(room);
-        if (active == null) return;
+        if (active == null) {
+            syncSeated(room, user, false);
+            return;
+        }
         var p = active.participants.get(user);
-        if (p == null) return;
+        if (p == null) {
+            syncSeated(room, user, false);
+            return;
+        }
         long now = clock.millis();
         if (result.status() == JoinResult.JoinStatus.OK
                 || (meetingId != null && !meetingId.equals(p.meetingId))) {
@@ -214,6 +223,7 @@ public class StudyService {
             if (meetingId != null) p.meetingId = meetingId;
             publish(room, active, now);
         }
+        syncSeated(room, user, isSeatedState(p));
     }
 
     public synchronized void disconnected(UUID room, UUID user, String session, JoinResult result) {
@@ -260,6 +270,7 @@ public class StudyService {
             }
             p.suspend(userId, settleAtMs);
             p.free();
+            syncSeated(roomId, userId, false);
             try {
                 p.flushStop(store);
                 active.participants.remove(userId);
@@ -279,6 +290,7 @@ public class StudyService {
         if (settle) p.stopFocus(user, now, store);
         else if (p.since != null) store.discardRunning(user);
         active.participants.remove(user);
+        syncSeated(room, user, false);
         publish(room, active, now);
         publishExpirations(room, active, now);
         if (active.participants.isEmpty()) rooms.remove(room);
@@ -288,17 +300,37 @@ public class StudyService {
     public void tick() {
         connections.flushAllPendingAborts();
         List<UUID> ids;
+        List<UUID> orphanDirty;
         synchronized (this) {
             ids = List.copyOf(rooms.keySet());
+            orphanDirty = dirtySeatedRooms.stream()
+                    .filter(id -> !rooms.containsKey(id))
+                    .toList();
         }
         for (UUID id : ids) {
             synchronized (this) {
                 var active = rooms.get(id);
-                if (active == null) continue;
+                if (active == null) {
+                    if (dirtySeatedRooms.contains(id)) {
+                        clearSeatedRoom(id);
+                    }
+                    continue;
+                }
                 try {
                     reconcile(id, active, clock.millis());
                 } catch (RuntimeException failure) {
                     log.warn("Could not reconcile study state in room {}", id, failure);
+                }
+            }
+        }
+        for (UUID id : orphanDirty) {
+            synchronized (this) {
+                if (!dirtySeatedRooms.contains(id)) continue;
+                var active = rooms.get(id);
+                if (active == null) {
+                    clearSeatedRoom(id);
+                } else {
+                    syncSeatedRoom(id, active);
                 }
             }
         }
@@ -332,6 +364,7 @@ public class StudyService {
             checkpoints.forEach(saved -> active.participants.get(saved.user()).saved(saved));
         }
         reset.addAll(active.expireSeats(now));
+        syncSeatedRoom(room, active);
         if (!reset.isEmpty()) {
             publish(room, active, now);
             reset.forEach(user -> notifyPlayer(room, active, user, now));
@@ -341,8 +374,88 @@ public class StudyService {
     private void publishExpirations(UUID room, StudyRoom active, long now) {
         var changed = active.expireSeats(now);
         if (changed.isEmpty()) return;
+        changed.forEach(id -> syncSeated(room, id, isSeatedState(active.participants.get(id))));
         publish(room, active, now);
         changed.forEach(user -> notifyPlayer(room, active, user, now));
+    }
+
+    private static boolean isSeatedState(Participant p) {
+        return p != null && (p.state == State.FOCUS || p.state == State.PAUSED);
+    }
+
+    public synchronized void ensureSeatedSynced(UUID room) {
+        if (!dirtySeatedRooms.contains(room)) return;
+        var active = rooms.get(room);
+        if (active == null) {
+            clearSeatedRoom(room);
+            return;
+        }
+        syncSeatedRoom(room, active);
+    }
+
+    private void syncSeated(UUID room, UUID user, boolean isSeated) {
+        if (redis == null || redis.opsForSet() == null) return;
+        try {
+            String key = KeyFactory.roomSeated(room);
+            if (isSeated) {
+                redis.opsForSet().add(key, user.toString());
+            } else {
+                redis.opsForSet().remove(key, user.toString());
+            }
+        } catch (DataAccessException failure) {
+            dirtySeatedRooms.add(room);
+            log.warn("Study seated Redis sync deferred in room {} for user {}", room, user, failure);
+        }
+    }
+
+    private void clearSeatedRoom(UUID room) {
+        if (redis == null) return;
+        try {
+            redis.delete(KeyFactory.roomSeated(room));
+            dirtySeatedRooms.remove(room);
+        } catch (DataAccessException failure) {
+            dirtySeatedRooms.add(room);
+            log.warn("Study seated Redis clear deferred in room {}", room, failure);
+        }
+    }
+
+    private void syncSeatedRoom(UUID room, StudyRoom active) {
+        if (redis == null) return;
+        Set<String> expected = new HashSet<>();
+        for (var entry : active.participants.entrySet()) {
+            if (isSeatedState(entry.getValue())) {
+                expected.add(entry.getKey().toString());
+            }
+        }
+        if (expected.isEmpty()) {
+            clearSeatedRoom(room);
+            return;
+        }
+        var setOps = redis.opsForSet();
+        if (setOps == null) return;
+        try {
+            String key = KeyFactory.roomSeated(room);
+            Set<String> current = setOps.members(key);
+            if (current == null) current = Set.of();
+            List<String> toAdd = new ArrayList<>();
+            for (String uid : expected) {
+                if (!current.contains(uid)) toAdd.add(uid);
+            }
+            if (!toAdd.isEmpty()) {
+                setOps.add(key, toAdd.toArray(String[]::new));
+            }
+            List<String> toRemove = new ArrayList<>();
+            for (String uid : current) {
+                if (!expected.contains(uid)) toRemove.add(uid);
+            }
+            if (!toRemove.isEmpty()) {
+                setOps.remove(key, toRemove.toArray(Object[]::new));
+            }
+            dirtySeatedRooms.remove(room);
+        } catch (DataAccessException failure) {
+            dirtySeatedRooms.add(room);
+            log.warn("Study seated Redis reconcile deferred in room {}", room, failure);
+        }
     }
 
     private void publish(UUID room, StudyRoom active, long now) {
